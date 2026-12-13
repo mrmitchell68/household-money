@@ -35,6 +35,10 @@ After the first online open, the page works offline. Income, spending, categorie
 
 **Shipping an update:** edit `index.html`, then bump `VERSION` in `sw.js` and `APP_VERSION` in `index.html` to the same value. The next time the phone opens the app, it picks up the new version.
 
+## Bank and card alerts (optional)
+
+`apps-script/bank-alerts.gs` reads your banks' alert emails (read-only, inside your own Google account) and logs purchases and deposits into the app automatically. Setup steps: [apps-script/BANK-ALERTS.md](apps-script/BANK-ALERTS.md).
+
 ## What it does
 
 - This week and this month: Money in, Money out, and Left (in minus out).
@@ -54,6 +58,7 @@ python3 -m http.server 8788 --bind 127.0.0.1
 python3 tests/test_app.py
 python3 tests/test_scan.py          # receipt date + category + scan flow
 python3 tests/test_sync_safety.py   # no secrets in code, queue and pull safety
+node tests/test_bank_alerts.js      # bank alert email reader
 node tests/test_trips.js && node tests/test_report.js && node tests/test_month_rollover.js
 ```
 
