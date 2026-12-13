@@ -1,8 +1,27 @@
 # Household Money
 
-A phone page for Mitch and Tonya. It tracks money in, money out, and what's left this week (Monday through today) and this month. Receipt photos stay on the phone. There is no app store and no account.
+A phone page for Mitch and Tonya. It tracks money in, money out, and what's left this week (Monday through today) and this month. There is no app store and no account.
 
-Entries live on the phone that saved them. The [shared Google Sheet](https://docs.google.com/spreadsheets/d/15Yk4zozMPdaJEURppm4JmCXb--HyCgOPW8-31RTd_8g/edit) is a separate log. This app does not write to that sheet.
+Entries are saved on the phone first. When a phone is connected and online, entries, categories, and bill reminders also go to the shared Google Sheet through an Apps Script web app, and both phones read them back from there. When you save spending with a receipt photo, a smaller copy is sent to the Receipts folder in Google Drive. The full photo stays on the phone that took it.
+
+## Keep the sync address and key private
+
+This repo and the GitHub Pages site can be read by anyone, so the Apps Script address and the sync key are **not** in the code. Each phone enters them once in **Settings → Sync**, and they stay on that phone.
+
+To change the key (do this now if an old key was ever committed, because git history keeps it):
+
+1. Open the Apps Script project for the sheet and set a new long random key (20+ characters) where the script checks the token.
+2. **Deploy → New deployment** (Web app). Copy the new `/exec` link.
+3. **Deploy → Manage deployments**, and **Archive** the old deployment so the old link stops working.
+4. On each phone: Settings → Sync, paste the new link and key, tap **Save and connect**.
+
+Entries saved while a phone is not connected wait on the phone and are sent after it connects.
+
+## How sync stays safe
+
+- An entry counts as synced only after a pull from the sheet shows it. If the sheet never got it, the phone sends it again (at most every 10 minutes per entry). The script should update a row with the same id rather than add a second one.
+- If a pull is suddenly missing many entries (an empty answer, a script error, cleared rows), the phone keeps them and shows a note under Settings → Sync, instead of deleting them.
+- Changes waiting to be sent stay queued until each one is sent. The queue never holds the sync key, and receipt copies wait in the phone's photo storage, not in the small settings storage.
 
 ## Put it on GitHub Pages and install it on your phone
 
@@ -14,13 +33,13 @@ Entries live on the phone that saved them. The [shared Google Sheet](https://doc
 
 After the first online open, the page works offline. Income, spending, categories, and receipt photos are saved on that phone.
 
-**Shipping an update:** edit `index.html`, then bump `VERSION` in `sw.js`. The next time the phone opens the app, it picks up the new version.
+**Shipping an update:** edit `index.html`, then bump `VERSION` in `sw.js` and `APP_VERSION` in `index.html` to the same value. The next time the phone opens the app, it picks up the new version.
 
 ## What it does
 
 - This week and this month: Money in, Money out, and Left (in minus out).
 - Add income for Mitch or Tonya. Add spending in a category. Add your own categories.
-- Take a receipt photo or pick one from the gallery. It is stored on the phone. Tap it to view it, then **Save photo** to put a copy in your files.
+- Take a receipt photo or pick one from the gallery. It is stored on the phone, and a smaller copy goes to the Receipts folder in Google Drive. Tap it to view it, then **Save photo** to put a copy in your files.
 - A receipt photo fills in the amount, store, and date. The category guess uses this phone's per-store memory first, then a small learner trained on all synced entries (both phones), the words read from past receipts on this phone, and corrections, then common store names. It only picks categories in your list and asks when unsure.
 - Report: pick dates (or this week, this month, last month, or a trip) to see spending totals, a category list from high to low, and a pie chart. Save / Print PDF opens the phone's print screen, where you can choose Save as PDF.
 - Trips: name a trip with start and end dates, and keep that spending in its own total and category list. It still counts in the week and month totals.
@@ -32,8 +51,10 @@ After the first online open, the page works offline. Income, spending, categorie
 ```bash
 python3 -m http.server 8788 --bind 127.0.0.1
 # from this folder, in another terminal:
-/workspace/.venv-tjl/bin/python tests/test_app.py
-/workspace/.venv-tjl/bin/python tests/test_scan.py   # receipt date + category + scan flow
+python3 tests/test_app.py
+python3 tests/test_scan.py          # receipt date + category + scan flow
+python3 tests/test_sync_safety.py   # no secrets in code, queue and pull safety
+node tests/test_trips.js && node tests/test_report.js && node tests/test_month_rollover.js
 ```
 
 The test uses a temporary browser profile. It does not put sample entries in the app.

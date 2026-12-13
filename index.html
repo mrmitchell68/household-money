@@ -117,7 +117,7 @@
       margin-bottom: 8px;
     }
     .field { display: block; font-weight: 750; margin: 14px 0 6px; }
-    input[type="date"], input[type="number"], input[type="text"] {
+    input[type="date"], input[type="number"], input[type="text"], input[type="url"], input[type="password"] {
       width: 100%;
       min-height: 52px;
       border-radius: 12px;
@@ -753,6 +753,16 @@
       <input class="file-input" id="import-file" type="file" accept="application/json,.json" aria-label="Import backup file">
       <p id="settings-status" role="status"></p>
       <h3>Sync</h3>
+      <form id="sync-form" novalidate>
+        <p class="sub">Paste the sync address (the Apps Script web app link that ends in /exec) and the sync key. They stay on this phone only. Do this once on each phone.</p>
+        <label class="field" for="sync-url">Sync address</label>
+        <input id="sync-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
+        <label class="field" for="sync-token">Sync key</label>
+        <input id="sync-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <p id="sync-form-status" class="sub" role="status"></p>
+        <button class="btn btn-primary btn-block" id="sync-save" type="submit">Save and connect</button>
+        <button class="btn btn-block" id="sync-forget" type="button">Disconnect this phone</button>
+      </form>
       <p id="sync-diag" class="sub" role="status">Not synced yet.</p>
       <button class="btn btn-primary btn-block" id="sync-now" type="button">Sync now</button>
       <h3>Shared log</h3>
@@ -773,8 +783,19 @@
   <script>
 (function () {
   var DEFAULT_CATEGORIES = ["Tithes", "Mortgage", "Utilities", "Car Payment", "Groceries", "Phones", "Cards", "Medical", "Online"];
-  var SHEET_SYNC_URL = "https://script.google.com/macros/s/AKfycbxTPhnAVS2jY6TW8eVA3CCghB-ZSU93otxG2HL6ogh-QuuxIbml04nRnMi8gZxCDqrduw/exec";
-  var SHEET_SYNC_TOKEN = "hm-7k3p9q2m4n8r";
+  // The sync address and key are private. They are typed into Settings on each phone
+  // and kept only on that phone. They are never written into this file, because the
+  // repo and the GitHub Pages site can be read by anyone.
+  var APP_VERSION = "hm-v1.13.0";
+  var KEY_SYNC_URL = "hm.sync.url";
+  var KEY_SYNC_TOKEN = "hm.sync.token";
+  var SYNC_URL_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
+  function readSyncSetting(key) {
+    try { return String(localStorage.getItem(key) || ""); } catch (e) { return ""; }
+  }
+  var SHEET_SYNC_URL = readSyncSetting(KEY_SYNC_URL);
+  var SHEET_SYNC_TOKEN = readSyncSetting(KEY_SYNC_TOKEN);
+  if (!SYNC_URL_PATTERN.test(SHEET_SYNC_URL) || !SHEET_SYNC_TOKEN) { SHEET_SYNC_URL = ""; SHEET_SYNC_TOKEN = ""; }
   var KEY_ENTRIES = "householdMoney.entries.v1";
   var KEY_CATS = "householdMoney.categories.v1";
   var KEY_CATS_SYNCED = "hm.categories.synced.v1";
@@ -786,7 +807,10 @@
   var KEY_NOTIFY_ASKED = "hm.notify.asked";
   var KEY_TRIPS = "hm.trips.v1";
   var DEFAULT_TRIP = { id: "trip-2026-11-10-15", name: "Trip Nov 10–15, 2026", start: "2026-11-10", end: "2026-11-15" };
-  var SYNC_QUEUE_CAP = 50;
+  var SYNC_QUEUE_CAP = 500;
+  var RESEND_AFTER_MS = 10 * 60 * 1000;
+  var KEY_SENT_AT = "hm.sync.sentAt";
+  var MAX_PULL_DELETES = 3;
   var DB_NAME = "household-money";
   var DB_STORE = "photos";
   var PHOTO_BUDGET = 3 * 1024 * 1024;
@@ -2572,7 +2596,7 @@
     saveCategories(categories);
     saveNameList(KEY_CATS_TOMB, withoutName(loadNameList(KEY_CATS_TOMB), clean));
     if (!sheetPullSkipped()) {
-      postSync({ action: "addCategories", token: SHEET_SYNC_TOKEN, names: [clean] }).then(function (ok) {
+      postSync({ action: "addCategories", names: [clean] }).then(function (ok) {
         if (!ok) return;
         flushSyncQueue();
         setTimeout(function () { pullSheet(); }, 1200);
@@ -2780,7 +2804,7 @@
           mime: (small && small.type) || "image/jpeg",
           data: data
         };
-        if (sheetPullSkipped() || !SHEET_SYNC_URL) {
+        if (sheetPullSkipped() || !syncConfigured()) {
           try { enqueueSync(payload); } catch (err) {}
           return false;
         }
@@ -3037,13 +3061,67 @@
 
   function saveSyncQueue(list) {
     var capped = list.slice(-SYNC_QUEUE_CAP);
-    localStorage.setItem(KEY_SYNC_QUEUE, JSON.stringify(capped));
+    if (capped.length < list.length) {
+      setSyncDiag("The waiting list was full, so the " + (list.length - capped.length) + " oldest changes were dropped. Open the app online to send the rest.");
+    }
+    try {
+      localStorage.setItem(KEY_SYNC_QUEUE, JSON.stringify(capped));
+    } catch (err) {
+      setSyncDiag("This phone is out of storage space, so a change could not be held for syncing. Free some space.");
+    }
   }
 
+  function newQid() {
+    return "q" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+
+  function isEntrySave(p) { return p && !p.action && p.id; }
+
+  // Queue items never hold the sync key (it is added when sent) and never hold photo
+  // data (that goes to IndexedDB, which has far more room than localStorage).
   function enqueueSync(payload) {
+    var item = {};
+    Object.keys(payload || {}).forEach(function (k) { if (k !== "token") item[k] = payload[k]; });
+    item.qid = item.qid || newQid();
     var list = loadSyncQueue();
-    list.push(payload);
+    if (item.action === "saveReceipt" && typeof item.data === "string") {
+      var ref = "upload:" + item.qid;
+      var data = item.data;
+      delete item.data;
+      item.ref = ref;
+      idbPut(ref, { data: data }).catch(function () {});
+    }
+    // An entry saved again, or deleted, replaces its older waiting copy.
+    if (isEntrySave(item) || item.action === "delete") {
+      list = list.filter(function (p) { return !(isEntrySave(p) && String(p.id) === String(item.id)); });
+    }
+    list.push(item);
     saveSyncQueue(list);
+  }
+
+  function removeQueued(qid) {
+    if (!qid) return;
+    var list = loadSyncQueue();
+    var next = list.filter(function (p) { return p.qid !== qid; });
+    if (next.length !== list.length) saveSyncQueue(next);
+  }
+
+  function withToken(payload) {
+    var out = {};
+    Object.keys(payload || {}).forEach(function (k) {
+      if (k !== "qid" && k !== "ref") out[k] = payload[k];
+    });
+    out.token = SHEET_SYNC_TOKEN;
+    return out;
+  }
+
+  function sendRaw(payload) {
+    return fetch(SHEET_SYNC_URL, {
+      method: "POST",
+      mode: "no-cors",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(withToken(payload))
+    });
   }
 
   function dollarsFromCents(cents) {
@@ -3054,7 +3132,6 @@
     var income = entry.type === "income";
     var savings = entry.type === "savings";
     return {
-      token: SHEET_SYNC_TOKEN,
       id: entry.id,
       date: entry.date,
       kind: savings ? "Savings" : (income ? "Income" : "Spending"),
@@ -3066,21 +3143,26 @@
     };
   }
 
+  function syncConfigured() {
+    return !!(SHEET_SYNC_URL && SHEET_SYNC_TOKEN);
+  }
+
+  // A "no-cors" post cannot tell us whether the sheet accepted it. So a successful
+  // post does not mark an entry synced. Only seeing the entry in a later pull does.
   function postSync(payload) {
-    if (!SHEET_SYNC_URL) return Promise.resolve(false);
     if (sheetPullSkipped()) return Promise.resolve(false);
+    if (!syncConfigured()) {
+      enqueueSync(payload);
+      return Promise.resolve(false);
+    }
     // The live script treats an unknown action as a Log row. Hold reminder
     // posts until a pull includes a reminders array, which means the new script is deployed.
     if (reminderAction(payload) && !reminderSyncReady) {
       enqueueSync(payload);
       return Promise.resolve(false);
     }
-    return fetch(SHEET_SYNC_URL, {
-      method: "POST",
-      mode: "no-cors",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(payload)
-    }).then(function () {
+    if (isEntrySave(payload)) noteSent(payload.id);
+    return sendRaw(payload).then(function () {
       return true;
     }).catch(function () {
       enqueueSync(payload);
@@ -3095,51 +3177,90 @@
     return payload && (payload.action === "saveReminder" || payload.action === "deleteReminder");
   }
 
+  function queuedBody(payload) {
+    if (!payload.ref) return Promise.resolve(payload);
+    return idbGet(payload.ref).then(function (rec) {
+      if (!rec || typeof rec.data !== "string") return null;
+      var body = {};
+      Object.keys(payload).forEach(function (k) { body[k] = payload[k]; });
+      body.data = rec.data;
+      return body;
+    }).catch(function () { return null; });
+  }
+
+  // Each item leaves the queue only after it was sent. If the phone goes offline or
+  // the app closes partway, the rest stay queued for next time.
   function flushSyncQueue() {
     if (sheetPullSkipped()) return;
-    if (!SHEET_SYNC_URL || syncFlushing) return;
-    var list = loadSyncQueue();
-    if (!list.length) return;
-    syncFlushing = true;
-    saveSyncQueue([]);
-    var send = [];
-    var hold = [];
-    list.forEach(function (payload) {
-      if (reminderAction(payload) && !reminderSyncReady) hold.push(payload);
-      else send.push(payload);
+    if (!syncConfigured() || syncFlushing) return;
+    var send = loadSyncQueue().filter(function (p) {
+      return p && !(reminderAction(p) && !reminderSyncReady);
     });
-    if (hold.length) saveSyncQueue(hold.concat(loadSyncQueue()));
-    list = send;
-    if (!list.length) { syncFlushing = false; return; }
+    if (!send.length) return;
+    syncFlushing = true;
     var chain = Promise.resolve();
-    list.forEach(function (payload) {
+    send.forEach(function (payload) {
       chain = chain.then(function () {
-        return fetch(SHEET_SYNC_URL, {
-          method: "POST",
-          mode: "no-cors",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify(payload)
-        }).catch(function () {
-          enqueueSync(payload);
+        return queuedBody(payload).then(function (body) {
+          if (!body) { removeQueued(payload.qid); return; }
+          if (isEntrySave(body)) noteSent(body.id);
+          return sendRaw(body).then(function () {
+            if (payload.qid) removeQueued(payload.qid);
+            else saveSyncQueue(loadSyncQueue().filter(function (p) { return p !== payload && JSON.stringify(p) !== JSON.stringify(payload); }));
+            if (payload.ref) idbDelete(payload.ref).catch(function () {});
+          });
         });
       });
     });
-    chain.then(function () { syncFlushing = false; }, function () { syncFlushing = false; });
+    chain.catch(function () {}).then(function () { syncFlushing = false; });
+  }
+
+  function loadSentAt() {
+    var map = loadJsonKey(KEY_SENT_AT, {});
+    return map && typeof map === "object" ? map : {};
+  }
+
+  function noteSent(id) {
+    var map = loadSentAt();
+    map[String(id)] = Date.now();
+    try { localStorage.setItem(KEY_SENT_AT, JSON.stringify(map)); } catch (err) {}
+  }
+
+  // After a pull: entries on this phone that the sheet still does not have are sent
+  // again, at most once every 10 minutes each, so a post the sheet dropped is not lost.
+  function resendMissing(remoteIds) {
+    if (!syncConfigured() || sheetPullSkipped()) return;
+    var sent = loadSentAt();
+    var now = Date.now();
+    var queuedIds = {};
+    loadSyncQueue().forEach(function (p) { if (isEntrySave(p)) queuedIds[String(p.id)] = true; });
+    var changed = false;
+    Object.keys(sent).forEach(function (id) {
+      if (remoteIds[id]) { delete sent[id]; changed = true; }
+    });
+    entries.forEach(function (e) {
+      if (!e || !e.id || e.synced) return;
+      var id = String(e.id);
+      if (remoteIds[id] || queuedIds[id]) return;
+      if (sent[id] && now - sent[id] < RESEND_AFTER_MS) return;
+      enqueueSync(entrySyncPayload(e));
+    });
+    if (changed) {
+      try { localStorage.setItem(KEY_SENT_AT, JSON.stringify(sent)); } catch (err) {}
+    }
+    flushSyncQueue();
   }
 
   function syncEntry(entry) {
-    if (!SHEET_SYNC_URL) return;
     postSync(entrySyncPayload(entry)).then(function (ok) {
       if (!ok) return;
-      markEntrySynced(entry.id);
       flushSyncQueue();
       pullSheet();
     });
   }
 
   function syncDelete(id) {
-    if (!SHEET_SYNC_URL) return;
-    postSync({ action: "delete", id: id, token: SHEET_SYNC_TOKEN }).then(function (ok) {
+    postSync({ action: "delete", id: id }).then(function (ok) {
       if (!ok) return;
       flushSyncQueue();
       pullSheet();
@@ -3171,12 +3292,12 @@
     var el = document.getElementById("sync-diag");
     var d = new Date();
     var t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
-    if (el) el.textContent = "App version hm-v1.12.1. Last check " + t + ": " + text;
+    if (el) el.textContent = "App version " + APP_VERSION + ". Last check " + t + ": " + text;
   }
 
   function pullSheet() {
     if (sheetPullSkipped()) return;
-    if (!SHEET_SYNC_URL || !SHEET_SYNC_TOKEN) return;
+    if (!syncConfigured()) { setSyncDiag("Not connected. Enter the sync address and key below."); return; }
     pullSeq += 1;
     var generation = ++pullGeneration;
     var name = "hmPull_" + pullSeq;
@@ -3193,8 +3314,12 @@
       if (!payload) { setSyncDiag("No answer from the shared sheet (blocked or offline)."); return; }
       if (Array.isArray(payload.entries)) {
         var before = entries.length;
-        mergePulledEntries(payload.entries);
-        setSyncDiag("Sheet has " + payload.entries.length + " entries. This phone has " + entries.length + " (" + Math.max(0, entries.length - before) + " new).");
+        var result = mergePulledEntries(payload.entries);
+        var msg = "Sheet has " + payload.entries.length + " entries. This phone has " + entries.length + " (" + Math.max(0, entries.length - before) + " new).";
+        if (result && result.heldBack) {
+          msg += " The sheet is missing " + result.heldBack + " entries this phone had already synced, which looks like a sheet problem, so they were kept here. Check the sheet, then tap Sync now.";
+        }
+        setSyncDiag(msg);
       } else {
         setSyncDiag("The sheet answered but sent no entries" + (payload.error ? ": " + String(payload.error).slice(0, 80) : "") + ".");
       }
@@ -3257,16 +3382,37 @@
       byId[id] = true;
       added = true;
     });
-    var kept = [];
-    var removed = false;
+    // An entry the sheet has confirmed is now synced.
     entries.forEach(function (e) {
-      if (e && e.synced && e.id && !remoteIds[String(e.id)]) {
-        removed = true;
-        return;
+      if (e && e.id && !e.synced && remoteIds[String(e.id)]) {
+        e.synced = true;
+        added = true;
       }
-      kept.push(e);
     });
-    if (removed) entries = kept;
+    // A synced entry that is gone from the sheet was deleted on the other phone.
+    // But if a pull drops many entries at once (an empty answer, a script error,
+    // someone sorting or clearing rows), keep them and say so instead.
+    var syncedCount = 0;
+    var missing = [];
+    entries.forEach(function (e) {
+      if (!e || !e.synced || !e.id) return;
+      syncedCount += 1;
+      if (!remoteIds[String(e.id)]) missing.push(String(e.id));
+    });
+    var heldBack = 0;
+    var suspicious = missing.length > 0 && (
+      remote.length === 0 ||
+      (missing.length > MAX_PULL_DELETES && missing.length > syncedCount * 0.2)
+    );
+    var removed = false;
+    if (suspicious) {
+      heldBack = missing.length;
+    } else if (missing.length) {
+      var gone = {};
+      missing.forEach(function (id) { gone[id] = true; });
+      entries = entries.filter(function (e) { return !(e && e.id && gone[String(e.id)]); });
+      removed = true;
+    }
     if (added || removed) {
       try { saveEntries(entries); } catch (err) {}
     }
@@ -3281,6 +3427,8 @@
       var catView = document.getElementById("view-categories");
       if (catView && !catView.hidden) renderCategories();
     }
+    resendMissing(remoteIds);
+    return { heldBack: heldBack, removed: removed };
   }
 
   function mergePulledCategories(remote) {
@@ -3303,10 +3451,10 @@
     }
     if (sheetPullSkipped()) return;
     if (merged.toAdd.length) {
-      postSync({ action: "addCategories", token: SHEET_SYNC_TOKEN, names: merged.toAdd });
+      postSync({ action: "addCategories", names: merged.toAdd });
     }
     merged.toDeleteRetry.forEach(function (catName) {
-      postSync({ action: "deleteCategory", token: SHEET_SYNC_TOKEN, name: catName });
+      postSync({ action: "deleteCategory", name: catName });
     });
   }
 
@@ -3321,7 +3469,7 @@
     saveNameList(KEY_CATS_TOMB, tomb);
     renderCategories();
     if (!sheetPullSkipped()) {
-      postSync({ action: "deleteCategory", token: SHEET_SYNC_TOKEN, name: name }).then(function (okSync) {
+      postSync({ action: "deleteCategory", name: name }).then(function (okSync) {
         if (!okSync) return;
         flushSyncQueue();
         setTimeout(function () { pullSheet(); }, 1200);
@@ -4268,7 +4416,7 @@
   }
 
   function syncReminder(reminder) {
-    if (!SHEET_SYNC_URL || !reminder) return;
+    if (!reminder) return;
     postSync(reminderSyncPayload(reminder)).then(function (ok) {
       if (!ok) return;
       // no-cors resolving only means the browser sent the request. It is not
@@ -4279,8 +4427,7 @@
   }
 
   function syncDeleteReminder(id) {
-    if (!SHEET_SYNC_URL) return;
-    postSync({ action: "deleteReminder", token: SHEET_SYNC_TOKEN, id: id }).then(function (ok) {
+    postSync({ action: "deleteReminder", id: id }).then(function (ok) {
       if (!ok) return;
       flushSyncQueue();
       pullSheet();
@@ -4347,7 +4494,7 @@
     try { saveNameList(KEY_REMINDER_TOMB, still); } catch (err) {}
     if (!sheetPullSkipped()) {
       retry.forEach(function (id) {
-        postSync({ action: "deleteReminder", token: SHEET_SYNC_TOKEN, id: id });
+        postSync({ action: "deleteReminder", id: id });
       });
     }
     var home = document.getElementById("view-home");
@@ -5345,6 +5492,61 @@
   pullSheet();
   checkReminders();
   setInterval(checkReminders, 60000);
+  function setSyncConfig(url, token) {
+    url = String(url || "").trim();
+    token = String(token || "").trim();
+    if (!SYNC_URL_PATTERN.test(url)) return "The sync address must start with https://script.google.com/macros/s/ and end with /exec.";
+    if (token.length < 12) return "The sync key must be at least 12 characters.";
+    try {
+      localStorage.setItem(KEY_SYNC_URL, url);
+      localStorage.setItem(KEY_SYNC_TOKEN, token);
+    } catch (err) {
+      return "This phone could not save the settings. Free some space and try again.";
+    }
+    SHEET_SYNC_URL = url;
+    SHEET_SYNC_TOKEN = token;
+    return "";
+  }
+
+  function forgetSyncConfig() {
+    try {
+      localStorage.removeItem(KEY_SYNC_URL);
+      localStorage.removeItem(KEY_SYNC_TOKEN);
+    } catch (err) {}
+    SHEET_SYNC_URL = "";
+    SHEET_SYNC_TOKEN = "";
+  }
+
+  function renderSyncForm() {
+    var u = document.getElementById("sync-url");
+    var t = document.getElementById("sync-token");
+    var st = document.getElementById("sync-form-status");
+    if (u) u.value = SHEET_SYNC_URL;
+    if (t) t.value = "";
+    if (t) t.placeholder = SHEET_SYNC_TOKEN ? "Saved. Type a new key to change it." : "";
+    if (st) st.textContent = syncConfigured() ? "Connected on this phone." : "Not connected. Entries are saved here and sent once you connect.";
+  }
+
+  var syncForm = document.getElementById("sync-form");
+  if (syncForm) {
+    renderSyncForm();
+    syncForm.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var st = document.getElementById("sync-form-status");
+      var tokenIn = document.getElementById("sync-token").value || SHEET_SYNC_TOKEN;
+      var problem = setSyncConfig(document.getElementById("sync-url").value, tokenIn);
+      if (problem) { if (st) st.textContent = problem; return; }
+      renderSyncForm();
+      if (st) st.textContent = "Saved. Checking the shared sheet...";
+      refreshFromSheet();
+    });
+    document.getElementById("sync-forget").addEventListener("click", function () {
+      if (!confirm("Disconnect this phone from the shared sheet? Entries stay on this phone.")) return;
+      forgetSyncConfig();
+      renderSyncForm();
+    });
+  }
+
   var syncNowBtn = document.getElementById("sync-now");
   if (syncNowBtn) syncNowBtn.addEventListener("click", function () {
     var el = document.getElementById("sync-diag");
@@ -5413,6 +5615,13 @@
     reminderOccurrences: reminderOccurrences,
     ordinalDay: ordinalDay,
     mergePulledReminders: mergePulledReminders,
+    mergePulledEntries: mergePulledEntries,
+    enqueueSync: enqueueSync,
+    loadSyncQueue: loadSyncQueue,
+    setSyncConfig: setSyncConfig,
+    forgetSyncConfig: forgetSyncConfig,
+    syncConfigured: syncConfigured,
+    idbGet: idbGet,
     shrinkReceiptForUpload: shrinkReceiptForUpload,
     receiptUploadPayload: function (blob, name) {
       return shrinkReceiptForUpload(blob).then(function (small) {

@@ -39,7 +39,7 @@ def main():
     assert "the sheet stores the receipt file name" in html
     assert "sent when you open the app online again" in html
     assert "this phone remembers which category you used for that store" in html
-    assert "hm-v1.12.1" in (ROOT / "sw.js").read_text()
+    assert "hm-v1.13.0" in (ROOT / "sw.js").read_text()
     assert "Copy sent to Receipts" in html
     assert "Saved on this phone. Receipt copy will retry." in html
     assert "Take photo" in html and "Choose photo" in html
@@ -106,9 +106,11 @@ def main():
             action: item && item.action,
             name: item && item.name,
             mime: item && item.mime,
-            token: item && item.token,
-            dataPrefix: item && typeof item.data === 'string' ? item.data.slice(0, 5) : '',
-            dataLen: item && item.data ? item.data.length : 0,
+            hasToken: !!(item && Object.prototype.hasOwnProperty.call(item, 'token')),
+            ref: item && item.ref,
+            dataInQueue: !!(item && item.data),
+            dataPrefix: '',
+            dataLen: 0,
             hasKind: !!(item && item.kind)
           };
         }""", fname)
@@ -121,9 +123,12 @@ def main():
         assert receipt_copy["action"] == "saveReceipt"
         assert receipt_copy["name"] == fname
         assert receipt_copy["mime"] == "image/jpeg"
-        assert receipt_copy["token"] == "hm-7k3p9q2m4n8r"
-        assert receipt_copy["dataPrefix"] != "data:"
-        assert receipt_copy["dataLen"] > 20
+        assert receipt_copy["hasToken"] is False
+        assert receipt_copy["dataInQueue"] is False
+        assert receipt_copy["ref"] and receipt_copy["ref"].startswith("upload:")
+        held = page.evaluate("(ref) => HM.idbGet(ref).then(r => r && typeof r.data === 'string' ? r.data.slice(0, 5) : '')", receipt_copy["ref"])
+        assert held and held != "data:"
+        assert len(held) == 5
         assert receipt_copy["hasKind"] is False
 
         totals = {k: text(page, "#" + k) for k in ("week-in", "week-out", "week-left", "month-in", "month-out", "month-left")}

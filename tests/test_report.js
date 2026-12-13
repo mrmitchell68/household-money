@@ -1,4 +1,4 @@
-// hm-v1.12.1: spending report totals, sort, inclusive dates, pie paths. Pure Node, no browser.
+// hm-v1.13.0: spending report totals, sort, inclusive dates, pie paths. Pure Node, no browser.
 const fs = require("fs"), vm = require("vm"), assert = require("assert");
 const html = fs.readFileSync(__dirname + "/../index.html", "utf8");
 function grab(name) {
@@ -111,5 +111,5 @@ assert(html.includes("report-omit-line"));
 assert(html.includes('id="report-entries-wrap" open') || html.includes("details.open = true"));
 assert(html.includes("@media print") && html.includes(".report-omitted"));
 const sw = fs.readFileSync(__dirname + "/../sw.js", "utf8");
-assert(sw.includes('VERSION = "hm-v1.12.1"') && html.includes("App version hm-v1.12.1"));
+assert(sw.includes('VERSION = "hm-v1.13.0"') && html.includes('APP_VERSION = "hm-v1.13.0"'));
 console.log("report tests: OK");

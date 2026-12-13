@@ -1,4 +1,4 @@
-"""Spending report UI, pie chart, and print-media layout (hm-v1.12.1). System Chrome; Google is never contacted."""
+"""Spending report UI, pie chart, and print-media layout (hm-v1.13.0). System Chrome; Google is never contacted."""
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -25,8 +25,8 @@ def text(page, sel):
 def main():
     html = (ROOT / "index.html").read_text()
     sw = (ROOT / "sw.js").read_text()
-    assert "hm-v1.12.1" in sw
-    assert 'VERSION = "hm-v1.12.1"' in sw
+    assert "hm-v1.13.0" in sw
+    assert 'VERSION = "hm-v1.13.0"' in sw
     assert "Save / Print PDF" in html
     assert 'href="#/report"' in html
     assert "@media print" in html
