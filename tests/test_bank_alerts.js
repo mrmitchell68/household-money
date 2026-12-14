@@ -63,7 +63,15 @@ assert.equal(run("Capital One", "Transaction declined", "A $12.00 purchase at X 
 assert.equal(run("Chase", "Thank you for your payment", "We received your payment of $300.00").action, "skip");
 assert.equal(run("SECU", "New device sign in", "A new device signed in").action, "skip");
 assert.equal(run("Chase", "Refund posted", "A refund of $20.00 from STORE").action, "check");
-assert.equal(run("Wells Fargo", "Account update", "Something happened").action, "check");
+assert.equal(run("Wells Fargo", "Account update", "Something happened").action, "skip");
+// Ads from the banks' marketing addresses or with ad subjects
+const ad = (from, subject, text) => B.parseAlert({ id: "m9", from, subject, text }, by("Capital One"), opts).action;
+assert.equal(ad("Capital One <rewards-and-benefits@communication.capitalone.com>", "Hey Tonya, there's $100 with your name on it", "Earn $100.00 cash bonus at Walmart"), "skip");
+assert.equal(ad("Capital One <capitalone@notification.capitalone.com>", "Limited time offer", "Get $25.00 at Amazon"), "skip");
+assert.equal(ad("Capital One <capitalone@notification.capitalone.com>", "A new transaction was charged to your account", "on Dec 13, 2026, at SHELL OIL 5744, a pending authorization or purchase in the amount of $41.02 was placed on your account ending in 7788."), "log");
+// Real alerts from the usual alert addresses still pass
+assert.equal(B.parseAlert({ id: "c1", from: "Chase <no.reply.alerts@chase.com>", subject: "Your $5.00 transaction with SUBWAY", text: "Merchant SUBWAY Amount $5.00" }, by("Chase"), opts).action, "log");
+assert.equal(B.parseAlert({ id: "w1", from: "Wells Fargo Alerts <alerts@notify.wellsfargo.com>", subject: "Wells Fargo card purchase", text: "Amount $8.75 Merchant detail CVS" }, by("Wells Fargo"), opts).action, "log");
 const noWho = B.parseAlert({ id: "m2", subject: "Direct deposit posted", text: "Amount $10.00 deposit was posted" }, by("Wells Fargo"), { date: "2026-12-13" });
 assert.equal(noWho.action, "check");
 

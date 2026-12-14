@@ -47,6 +47,9 @@ var SKIP_PATTERNS = [
   /\bpassword\b/i, /\bsign[- ]?on\b/i, /\bsign[- ]?in\b/i, /\bnew device\b/i, /\bprofile\b/i, /\bverification code\b/i,
   /\bpayment to (?:your )?(?:chase|citi|capital one|card|credit card)\b/i, /\bcredit card payment\b/i
 ];
+/* Ads and newsletters from the same banks. Their sender names or subjects give them away. */
+var MARKETING_SENDER = /(?:^|[^a-z])(rewards?|offers?|marketing|promo(?:tions)?|communications?|news(?:letter)?|deals|benefits)(?:[^a-z]|$)/i;
+var MARKETING_SUBJECT = /\b(offer|rewards?|bonus|earn|exclusive|pre-?approved|congratulations|with your name on it|you(?:'|\u2019)re invited|limited time|upgrade|apply now|points)\b/i;
 var DEPOSIT_PATTERNS = [/\bdirect deposit\b/i, /\bdeposit (?:was |has been )?(?:posted|made|received)\b/i, /\bdeposit alert\b/i, /\bpayroll\b/i];
 var REFUND_PATTERNS = [/\brefund\b/i, /\breturn(?:ed)? credit\b/i, /\bcredit (?:was )?posted\b/i];
 
@@ -98,7 +101,7 @@ function htmlToText(html) {
 }
 
 function squash(s) {
-  return String(s || "").replace(/ /g, " ").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+  return String(s || "").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
 }
 
 function findAmountCents(text) {
@@ -152,13 +155,17 @@ function parseAlert(msg, sender, opts) {
   var subject = squash(msg.subject);
   var text = squash(msg.text);
   var all = subject + "\n" + text;
+  var fromAddr = String(msg.from || "").toLowerCase().replace(/^.*</, "").replace(/>.*$/, "");
+  if (MARKETING_SENDER.test(fromAddr) || MARKETING_SUBJECT.test(subject)) {
+    return { action: "skip", reason: "ad or newsletter, not a transaction alert" };
+  }
   for (var i = 0; i < SKIP_PATTERNS.length; i++) {
     if (SKIP_PATTERNS[i].test(subject) || SKIP_PATTERNS[i].test(text.slice(0, 600))) {
       return { action: "skip", reason: "not a purchase or deposit (" + SKIP_PATTERNS[i].source.replace(/\\b/g, "") + ")" };
     }
   }
   var cents = findAmountCents(all);
-  if (!cents) return { action: "check", reason: "no dollar amount found" };
+  if (!cents) return { action: "skip", reason: "no dollar amount, so not a transaction alert" };
   var deposit = !sender.card && DEPOSIT_PATTERNS.some(function (p) { return p.test(all); });
   var refund = REFUND_PATTERNS.some(function (p) { return p.test(subject); });
   if (refund) return { action: "check", reason: "looks like a refund; add it by hand if you want it counted" };
@@ -172,7 +179,7 @@ function parseAlert(msg, sender, opts) {
     if (who !== "Mitch" && who !== "Tonya") return { action: "check", reason: "deposit, but DEFAULT_WHO is not set to Mitch or Tonya" };
     return { action: "log", reason: "deposit", entry: {
       id: "bank-" + msg.id, date: date, kind: "Income", who: who, category: "",
-      amount: cents / 100, note: ("Deposit · " + where + " (auto)").slice(0, 200), receipt: ""
+      amount: cents / 100, note: ("Deposit \u00b7 " + where + " (auto)").slice(0, 200), receipt: ""
     } };
   }
   if (!merchant && !/\b(purchase|transaction|charge|debit card|card was used|withdrawal)\b/i.test(all)) {
@@ -180,7 +187,7 @@ function parseAlert(msg, sender, opts) {
   }
   return { action: "log", reason: "spending", entry: {
     id: "bank-" + msg.id, date: date, kind: "Spending", who: "", category: guessCategory(merchant),
-    amount: cents / 100, note: ((merchant || "Card purchase") + " · " + where + " (auto)").slice(0, 200), receipt: ""
+    amount: cents / 100, note: ((merchant || "Card purchase") + " \u00b7 " + where + " (auto)").slice(0, 200), receipt: ""
   } };
 }
 
@@ -242,13 +249,25 @@ function bodyText_(payload) {
   (function walk(part) {
     if (!part) return;
     if (part.body && part.body.data) {
-      var s = Utilities.newBlob(Utilities.base64DecodeWebSafe(part.body.data)).getDataAsString();
+      var s = decodePart_(part.body.data);
       if (part.mimeType === "text/plain") plain.push(s);
       else if (part.mimeType === "text/html") html.push(s);
     }
     (part.parts || []).forEach(walk);
   })(payload);
   return plain.length ? plain.join("\n") : htmlToText(html.join("\n"));
+}
+
+/* Gmail's body data can arrive as bytes or as base64url text without padding. */
+function decodePart_(data) {
+  try {
+    if (Array.isArray(data)) return Utilities.newBlob(data).getDataAsString();
+    var t = String(data).replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, "");
+    while (t.length % 4) t += "=";
+    return Utilities.newBlob(Utilities.base64Decode(t)).getDataAsString();
+  } catch (e) {
+    return "";
+  }
 }
 
 function ymd_(ms) {
@@ -300,6 +319,10 @@ function checkBankAlerts() {
     var ids = (list.messages || []).map(function (m) { return m.id; }).filter(function (id) { return !seen[id]; });
     var pushed = [];
     ids.reverse().forEach(function (id) {
+      try { handleMessage_(id); }
+      catch (err) { sheet.appendRow([new Date(), "", "", "", "error", "could not read this email: " + String(err.message || err), "", "", "", "", id]); }
+    });
+    function handleMessage_(id) {
       var msg = Gmail.Users.Messages.get("me", id, { format: "full" });
       var from = header_(msg, "From")[0] || "";
       var subject = header_(msg, "Subject")[0] || "";
@@ -310,7 +333,7 @@ function checkBankAlerts() {
         sheet.appendRow(row.concat(["blocked", "failed Gmail's DKIM check for " + sender.domains[0] + "; possible fake", "", "", "", "", id]));
         return;
       }
-      var r = parseAlert({ id: id, subject: subject, text: bodyText_(msg.payload) }, sender, {
+      var r = parseAlert({ id: id, from: from, subject: subject, text: bodyText_(msg.payload) }, sender, {
         date: ymd_(msg.internalDate), defaultWho: opts.defaultWho, whoByAccount: opts.whoByAccount
       });
       var e = r.entry || {};
@@ -318,12 +341,12 @@ function checkBankAlerts() {
       if (r.action === "log") {
         if (!live) result = "preview";
         else {
-          try { send_(e); result = "sent"; pushed.push("$" + e.amount.toFixed(2) + " · " + e.note.replace(" (auto)", "")); }
+          try { send_(e); result = "sent"; pushed.push("$" + e.amount.toFixed(2) + " \u00b7 " + e.note.replace(" (auto)", "")); }
           catch (err) { sheet.appendRow(row.concat(["error", String(err.message || err), e.kind, e.amount, e.category, e.note, id])); return; }
         }
       }
       sheet.appendRow(row.concat([result, r.reason, e.kind || "", e.amount || "", e.category || "", e.note || "", id]));
-    });
+    }
     if (live) push_(pushed);
   } finally {
     lock.releaseLock();
