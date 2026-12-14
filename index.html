@@ -162,6 +162,20 @@
     }
     .chip:has(input:focus-visible) { outline: 3px solid var(--gold); outline-offset: 2px; }
     .hint { color: var(--muted); font-size: 0.95rem; margin: 8px 0 0; }
+    .bank-row { background: var(--card); border-radius: 14px; padding: 10px 12px; margin-bottom: 8px; }
+    .bank-row.off { opacity: .6; }
+    .bank-top { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+    .bank-top input { width: 22px; height: 22px; flex: none; }
+    .bank-what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .bank-amt { font-variant-numeric: tabular-nums; font-weight: 800; white-space: nowrap; }
+    .bank-amt.in { color: var(--green); }
+    .bank-amt.out { color: var(--out); }
+    .bank-ctl { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+    .bank-ctl input, .bank-ctl select { min-height: 40px; font-size: 0.95rem; }
+    .bank-raw { color: var(--muted); font-size: 0.8rem; margin: 4px 0 0; overflow-wrap: anywhere; }
+    .bank-err { min-height: 0; margin: 4px 0 0; }
+    .bank-err:empty { display: none; }
+    #bank-add { position: sticky; bottom: calc(10px + env(safe-area-inset-bottom)); box-shadow: 0 4px 16px rgba(0,0,0,.18); }
     .check-row {
       display: flex;
       align-items: center;
@@ -411,6 +425,7 @@
         </div>
         <button class="btn btn-primary btn-block" id="go-savings" type="button">Add savings</button>
       </section>
+      <a class="btn btn-block" id="go-bank" href="#/bank" style="display:flex;align-items:center;justify-content:center;margin-bottom:12px;">Import bank screenshots</a>
       <h2>Recent</h2>
       <div id="recent" aria-live="polite"></div>
       <div class="dock" id="dock">
@@ -722,6 +737,25 @@
       </form>
     </div>
 
+    <div id="view-bank" hidden>
+      <a class="back" href="#/">Back</a>
+      <h2>Import bank screenshots</h2>
+      <p class="sub">Take screenshots of the transaction list in your bank or card app (scroll and take as many as you need, overlaps are fine). They are read on this phone and are not uploaded anywhere. Nothing is added until you check the list and tap Add.</p>
+      <section class="panel" id="bank-who" role="radiogroup" aria-labelledby="bank-who-title">
+        <h3 id="bank-who-title" style="margin-top:0;">Whose account is this?</h3>
+        <p class="sub">Paychecks and savings from these screenshots go to this person.</p>
+        <div class="chips">
+          <label class="chip"><input type="radio" name="bank-who" value="Mitch"> Mitch</label>
+          <label class="chip"><input type="radio" name="bank-who" value="Tonya"> Tonya</label>
+        </div>
+      </section>
+      <label class="btn btn-primary btn-block" for="bank-files" style="display:flex;align-items:center;justify-content:center;">Choose screenshots</label>
+      <input class="file-input" id="bank-files" type="file" accept="image/*" multiple aria-label="Choose bank screenshots">
+      <p class="hint" id="bank-status" role="status" aria-live="polite"></p>
+      <div id="bank-list"></div>
+      <button class="btn btn-primary btn-block" id="bank-add" type="button" hidden>Add</button>
+    </div>
+
     <div id="view-settings" hidden>
       <a class="back" href="#/">Back</a>
       <h2>Settings</h2>
@@ -786,7 +820,7 @@
   // The sync address and key are private. They are typed into Settings on each phone
   // and kept only on that phone. They are never written into this file, because the
   // repo and the GitHub Pages site can be read by anyone.
-  var APP_VERSION = "hm-v1.13.0";
+  var APP_VERSION = "hm-v1.14.0";
   var KEY_SYNC_URL = "hm.sync.url";
   var KEY_SYNC_TOKEN = "hm.sync.token";
   var SYNC_URL_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
@@ -3649,8 +3683,465 @@
     box.hidden = !boxOn.checked;
   }
 
+
+  // ---------- Bank screenshot import (hm-v1.14.0) ----------
+  // Screenshots of a bank or card app are read on this phone with the same reader the receipt
+  // scan uses. Nothing is uploaded. Every transaction found is listed for a check before it is added.
+
+  var BANK_MONEY = /([+\-−]?)\s?\$\s?(\d{1,3}(?:,\d{3})*|\d+)\.(\d{2})\s*$/;
+  var BANK_HEAD = /(Pending|\b\d{1,2}\/\d{1,2}\/\d{2,4})\s+([+\-−]?)\s?\$\s?(\d{1,3}(?:,\d{3})*|\d+)\.(\d{2})\s*$/i;
+  var BANK_BALANCE_WORDS = /posting\s*date|ending\s*daily|balance|alance|available|current\s*bal/i;
+  var BANK_STOP = /posting\s*date|ending\s*daily/i;
+  var BANK_ALIASES = [
+    [/\bWM\s*SUPERC\w*/i, "Walmart Supercenter"], [/\bWAL-?MART\b/i, "Walmart"],
+    [/\bAMAZON\s*MKTPL\S*|\bAMZN\s*MKTP\S*/i, "Amazon"], [/\bDOLLAR\s*GENER\w*/i, "Dollar General"],
+    [/\bINGLES\s*MARKE?\w*/i, "Ingles"], [/\bFOOD\s*LION\b/i, "Food Lion"], [/\bSAKURA\s*EXPRE\w*/i, "Sakura Express"],
+    [/\bGOOGLE\s*\*\s*CLAU\w*/i, "Google Claude"], [/\bMACH\s*1\s*EXPRESS\s*WAS\w*/i, "Mach 1 Express Wash"],
+    [/\bCAREMARK\b/i, "Caremark"], [/\bSHEETZ\b/i, "Sheetz"]
+  ];
+  // First guesses that match how this household files these stores. The learned memory wins when it knows better.
+  var BANK_HINTS = [
+    [/walmart|food lion|ingles|dollar general|aldi|publix|kroger|harris teeter|lowes foods/i, "Groceries"],
+    [/amazon/i, "Amazon"], [/sheetz|shell|exxon|bp\b|speedway|circle k|quiktrip|marathon|citgo/i, "Gas"],
+    [/caremark|cvs|walgreens|pharmacy/i, "Prescription"], [/car wash|express wash/i, "Maintenance"],
+    [/google|paypal|ring\b|netflix|hulu|spotify|apple\.com|fox ?digital/i, "Online"],
+    [/sakura|mcdonald|wendy|chick-fil|subway|pizza|grill|restaurant|cafe|taco|burger/i, "Eating Out"]
+  ];
+
+  function bankCents(whole, frac) {
+    return Number(String(whole).replace(/,/g, "")) * 100 + Number(frac);
+  }
+
+  function bankYMD(y, m, d) {
+    return y + "-" + pad(m) + "-" + pad(d);
+  }
+
+  function bankParseDate(s, todayStr) {
+    var m = String(s || "").match(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+    if (!m) return "";
+    var y = Number(m[3]); if (y < 100) y += 2000;
+    var mo = Number(m[1]), d = Number(m[2]);
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return "";
+    return bankYMD(y, mo, d);
+  }
+
+  function bankMerchant(desc) {
+    var s = " " + String(desc || "") + " ";
+    BANK_ALIASES.forEach(function (a) { s = s.replace(a[0], a[1]); });
+    s = s.replace(/\b(RECURRING\s+)?(PURCHASE|PAYMENT)\s+AUTHORIZED\s+ON\s+\d{1,2}\/\d{1,2}\b/gi, " ")
+      .replace(/\bAUTHORIZED\s+ON\s+\d{1,2}\/\d{1,2}\b/gi, " ")
+      .replace(/^\s*(PURCHASE|RECURRING PAYMENT|POS|DEBIT CARD PURCHASE)\b/i, " ")
+      .replace(/\bCARD\s?\d{4}\b|\bCARD\s*(\d\s*)?\.\.\.|\bCARD\s*$/gi, " ")
+      .replace(/\bS\d{5,}\s*\d*\b|\bS3\s*\d{6,}\S*/g, " ")
+      .replace(/\b\d{3}-\d{3}-\d{4}\b/g, " ")
+      .replace(/\.\.\.+/g, " ")
+      .replace(/\s+/g, " ").trim()
+      .replace(/(\s+\S*[\[\]@<>(){}©®]\S*)+$/, "").trim();
+    return s.slice(0, 60);
+  }
+
+  // OCR text of each screenshot -> transactions. Two layouts are understood:
+  //  A) a line with a date (or "Pending") and the amount, then the description below it (Wells Fargo, many credit unions);
+  //  B) the description and the amount on one line, under a date heading (many card apps).
+  function parseBankPages(pages, opts) {
+    opts = opts || {};
+    var today = opts.today || todayYMD();
+    var out = [];
+    pages.forEach(function (text, pageIndex) {
+      var lines = String(text || "").split(/\r?\n/).map(function (l) { return l.replace(/[|]/g, " ").replace(/\s+/g, " ").trim(); }).filter(Boolean);
+      var heading = "";
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        var h = line.match(BANK_HEAD);
+        var prefix = h ? line.slice(0, h.index) : "";
+        if (h && !/[A-Za-z]{2,}/.test(prefix) && prefix.length <= 6) {
+          var nextLine = lines[i + 1] || "";
+          var nextHead = nextLine.match(BANK_HEAD);
+          var nextIsHead = !!(nextHead && !/[A-Za-z]{2,}/.test(nextLine.slice(0, nextHead.index)));
+          var underBalance = BANK_BALANCE_WORDS.test((lines[i - 1] || "") + " " + prefix);
+          if (nextIsHead) continue;                                // a daily balance row: no description under it
+          var desc = [];
+          for (var j = i + 1; j < lines.length && desc.length < 9; j++) {
+            var nx = lines[j];
+            var nh = nx.match(BANK_HEAD);
+            if (nh && !/[A-Za-z]{2,}/.test(nx.slice(0, nh.index))) break;
+            if (BANK_STOP.test(nx)) break;
+            if (/^\W{0,3}\$\s?[\d,]+\.\d{2}\s*$/.test(nx)) break;
+            // Icons from the phone's bottom bar are read as a few stray marks, not words.
+            if ((nx.match(/[A-Za-z]/g) || []).length < 3 && !/\d{2}/.test(nx)) continue;
+            desc.push(nx.replace(/^[~\-–•·]+\s*/, ""));
+          }
+          // Right under a "Balance" label with nothing readable below: the balance itself, not a transaction.
+          if (underBalance && !desc.some(function (d) { return /[A-Za-z]{3,}/.test(d); })) { i = j - 1; continue; }
+          var pending = /pending/i.test(h[1]);
+          var posted = pending ? "" : bankParseDate(h[1], today);
+          var joined = desc.join(" ");
+          var auth = joined.match(/AUTHORIZED\s+ON\s+(\d{1,2})\/(\d{1,2})/i);
+          var date = posted || today;
+          if (auth && posted) {
+            var py = Number(posted.slice(0, 4)), pm = Number(posted.slice(5, 7));
+            var am = Number(auth[1]);
+            date = bankYMD(am > pm ? py - 1 : py, am, Number(auth[2]));
+          }
+          out.push({
+            page: pageIndex, date: date, posted: posted, pending: pending, cents: bankCents(h[3], h[4]),
+            dir: h[2] === "+" ? "in" : "out", desc: joined, merchant: bankMerchant(joined)
+          });
+          i = j - 1;
+          continue;
+        }
+        var dh = line.match(/^(?:today|yesterday)$/i) || line.match(/^(?:[A-Za-z]+,\s*)?([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s*(\d{4})?$/) || line.match(/^(\d{1,2}\/\d{1,2}\/\d{2,4})$/);
+        if (dh) {
+          heading = bankHeadingDate(line, today) || heading;
+          continue;
+        }
+        var b = line.match(BANK_MONEY);
+        if (b && heading) {
+          var before = line.slice(0, b.index).trim();
+          if (/[A-Za-z]{3,}/.test(before) && !BANK_BALANCE_WORDS.test(before)) {
+            out.push({ page: pageIndex, date: heading, pending: /pending/i.test(before), cents: bankCents(b[2], b[3]),
+              dir: b[1] === "+" ? "in" : "out", desc: before, merchant: bankMerchant(before) });
+          }
+        }
+      }
+    });
+    return mergeBankPages(out);
+  }
+
+  function bankHeadingDate(line, today) {
+    var t = new Date(today + "T12:00:00");
+    if (/^today$/i.test(line)) return today;
+    if (/^yesterday$/i.test(line)) { t.setDate(t.getDate() - 1); return todayYMD(t); }
+    var slash = bankParseDate(line, today);
+    if (slash) return slash;
+    var m = line.match(/([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s*(\d{4})?$/);
+    if (!m) return "";
+    var mi = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"].indexOf(m[1].slice(0, 3).toLowerCase());
+    if (mi < 0) return "";
+    var y = m[3] ? Number(m[3]) : t.getFullYear();
+    if (!m[3] && mi > t.getMonth()) y -= 1;
+    return bankYMD(y, mi + 1, Number(m[2]));
+  }
+
+  function bankKey(it) {
+    return (it.pending ? "P" : it.date) + "|" + it.cents + "|" + it.dir + "|" + it.merchant.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 10);
+  }
+
+  // The same transaction shows up on overlapping screenshots. Keep it once, unless one screenshot
+  // really shows it twice (two equal charges the same day).
+  function mergeBankPages(items) {
+    var perPage = {}, firstSeen = {}, order = [];
+    items.forEach(function (it) {
+      var k = bankKey(it);
+      perPage[k] = perPage[k] || {};
+      perPage[k][it.page] = (perPage[k][it.page] || 0) + 1;
+      if (!firstSeen[k]) { firstSeen[k] = it; order.push(k); }
+      else if (it.desc.length > firstSeen[k].desc.length) firstSeen[k] = Object.assign({}, it, { page: firstSeen[k].page });
+    });
+    var out = [];
+    order.forEach(function (k) {
+      var times = 0;
+      Object.keys(perPage[k]).forEach(function (p) { times = Math.max(times, perPage[k][p]); });
+      for (var n = 0; n < times; n++) out.push(Object.assign({}, firstSeen[k]));
+    });
+    // A row cut off at the bottom of one screenshot (no description) is dropped when
+    // another screenshot shows the same date and amount in full.
+    return out.filter(function (it) {
+      if (it.merchant) return true;
+      return !out.some(function (o) {
+        return o !== it && o.merchant && o.cents === it.cents && o.dir === it.dir &&
+          (o.date === it.date || (it.posted && o.posted === it.posted) || (it.pending && o.pending));
+      });
+    });
+  }
+
+  function bankCategoryFor(merchant) {
+    var guess = null;
+    try {
+      var s = suggestCategory(merchant, categories, { learned: loadLearned(), model: currentLearner() });
+      if (s && s.category && s.source === "learned") guess = s.category;
+      if (!guess) {
+        for (var i = 0; i < BANK_HINTS.length; i++) {
+          if (BANK_HINTS[i][0].test(merchant)) { guess = categoryByName(BANK_HINTS[i][1], categories); if (guess) break; }
+        }
+      }
+      if (!guess && s && s.category) guess = s.category;
+    } catch (e) {}
+    return guess || "";
+  }
+
+  // What each transaction is, and whether it should be added.
+  function classifyBankItem(it, who) {
+    var u = (it.desc || "").toUpperCase();
+    var r = { kind: "spending", category: "", who: who, note: it.merchant || "Bank transaction", reason: "", add: true };
+    if (/SAVE AS YOU GO/.test(u)) return Object.assign(r, { kind: "savings", note: "Save As You Go", reason: "Round-up to savings. Added together as one savings entry.", roundUp: true });
+    if (/TRANSFER/.test(u) && /\bSAV\b|SAVINGS/.test(u) && it.dir === "out") {
+      var place = it.merchant.replace(/^(RECURRING\s+)?TRANSFER(\s+DEBIT)?\s+TO\s*/i, "").replace(/\s+(SAV|SAVINGS)\b.*$/i, "").replace(/STATE EMPLOYEES CREDIT UNION/i, "SECU").replace(/SC STATE FEDERAL CREDIT UNION/i, "SC State").trim() || "savings";
+      return Object.assign(r, { kind: "savings", savingsTransfer: true, place: place, note: "Savings: " + place, reason: "Transfer to a savings account." });
+    }
+    if (/TRANSFER|XFER/.test(u)) return Object.assign(r, { kind: "skip", add: false, reason: "Transfer between your own accounts. Not spending or income." });
+    if (it.dir === "out" && /CREDIT\s?CRD|CITI\s?CARD|CARD\s+(ONLINE\s+)?(PAYMENT|PMT)|CAPITAL\s?ONE.*(PMT|PAYMENT)|DISCOVER.*(PMT|PAYMENT)|AMEX.*(PMT|PAYMENT)|\bEPAY\b/.test(u)) {
+      var who2 = /CITI/.test(u) ? "Citi" : /CHASE/.test(u) ? "Chase" : /CAPITAL/.test(u) ? "Capital One" : /DISCOVER/.test(u) ? "Discover" : "Card";
+      return Object.assign(r, { category: categoryByName("Cards", categories) || "", note: who2 + " card payment", reason: "Credit card payment." });
+    }
+    if (it.dir === "in" && /PAYMENT\s*(-\s*)?THANK|AUTOPAY|PAYMENT RECEIVED/.test(u)) {
+      return Object.assign(r, { kind: "skip", add: false, reason: "Payment to this card. The bank side is already counted." });
+    }
+    var chk = u.match(/CHECK\s*#?\s*(\d{2,6})/);
+    if (chk && it.dir === "out") return Object.assign(r, { note: "Check #" + chk[1], reason: "Pick a category for this check.", needsCategory: true });
+    if (it.dir === "in") {
+      if (/PAYROLL|DIR(ECT)?\s?DEP|SALARY|\bPAY\b/.test(u)) return Object.assign(r, { kind: "income", note: "Pay", reason: "Paycheck." });
+      if (/REFUND|RETURN/.test(u)) return Object.assign(r, { kind: "income", add: false, note: it.merchant + " (refund)", reason: "Refund. Check it if you want it counted." });
+      return Object.assign(r, { kind: "income", reason: "Money in." });
+    }
+    if (!it.merchant) return Object.assign(r, { add: false, note: "Description cut off", reason: "The description was cut off. Check it before adding." });
+    r.category = bankCategoryFor(it.merchant);
+    if (it.pending) r.note += " (pending)";
+    if (!r.category) { r.reason = "Pick a category."; r.needsCategory = true; }
+    return r;
+  }
+
+  function bankTokens(s) {
+    var t = " " + String(s || "").toLowerCase() + " ";
+    BANK_ALIASES.forEach(function (a) { t = t.replace(new RegExp(a[0].source, "gi"), " " + a[1].toLowerCase() + " "); });
+    return t.replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(function (w) {
+      return w.length >= 3 && !/^(the|and|card|purchase|pending|authorized|inc|llc|com|bill|nc|sc|va|ca|wa|ny)$/.test(w) && !/^\d+$/.test(w);
+    });
+  }
+
+  function bankDayGap(a, b) {
+    return Math.abs((new Date(a + "T12:00:00") - new Date(b + "T12:00:00")) / 86400000);
+  }
+
+  // Mark rows that are already in the app. Each app entry matches at most one row, closest pairs first.
+  function matchBankRows(rows, list) {
+    var pairs = [];
+    rows.forEach(function (row, ri) {
+      if (row.kind === "skip") return;
+      var b = bankTokens(row.note + " " + row.desc);
+      (list || []).forEach(function (e) {
+        if (!e || e.type !== row.kind || Number(e.amountCents) !== row.cents) return;
+        var gap = bankDayGap(e.date, row.date);
+        if (gap > (row.pending ? 7 : 5)) return;
+        var a = bankTokens(e.note + " " + (e.category || ""));
+        var overlap = a.filter(function (w) { return b.indexOf(w) !== -1; }).length;
+        if (row.kind === "spending" && overlap === 0 && gap > 2) return;
+        pairs.push({ ri: ri, e: e, score: overlap * 10 - gap });
+      });
+    });
+    pairs.sort(function (x, y) { return y.score - x.score; });
+    var usedRow = {}, usedEntry = {};
+    pairs.forEach(function (pr) {
+      if (usedRow[pr.ri] || usedEntry[pr.e.id]) return;
+      usedRow[pr.ri] = usedEntry[pr.e.id] = true;
+      var row = rows[pr.ri];
+      row.add = false;
+      row.inApp = true;
+      row.reason = "Already in the app (" + formatEntryDate(pr.e.date) + (pr.e.note ? ", " + pr.e.note : "") + ").";
+    });
+    return rows;
+  }
+
+  function buildBankRows(items, who, list) {
+    var rows = items.map(function (it) {
+      var c = classifyBankItem(it, who);
+      return Object.assign({ date: it.date, cents: it.cents, desc: it.desc, pending: it.pending }, c);
+    });
+    // Transfers to savings on the same day become one savings entry (the weekly savings).
+    var sav = {};
+    rows = rows.filter(function (r) {
+      if (!r.savingsTransfer) return true;
+      var k = r.date;
+      if (!sav[k]) { sav[k] = Object.assign({}, r, { parts: [] }); }
+      else sav[k].cents += r.cents;
+      sav[k].parts.push(r);
+      return false;
+    });
+    Object.keys(sav).forEach(function (k) {
+      var g = sav[k];
+      if (g.parts.length > 1) {
+        g.note = "Savings: " + g.parts.map(function (p) { return p.place + " " + formatUSD(p.cents); }).join(" + ");
+        g.reason = g.parts.length + " transfers to savings that day, added together.";
+      }
+      g.desc = g.parts.map(function (p) { return p.desc; }).join(" / ");
+      rows.push(g);
+    });
+    // Round-ups become one savings entry, as the household asked.
+    var ups = rows.filter(function (r) { return r.roundUp; });
+    rows = rows.filter(function (r) { return !r.roundUp; });
+    if (ups.length) {
+      var total = 0, last = "", first = "";
+      ups.forEach(function (r) { total += r.cents; if (!last || r.date > last) last = r.date; if (!first || r.date < first) first = r.date; });
+      rows.push({ date: last, cents: total, desc: "Save As You Go x" + ups.length, kind: "savings", who: who, add: true,
+        note: "Save As You Go, " + formatEntryDate(first) + (first !== last ? " to " + formatEntryDate(last) : ""),
+        reason: ups.length + " round-ups added together." });
+    }
+    rows.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    return matchBankRows(rows, list || entries);
+  }
+
+  var bankRows = [];
+  var bankLastTexts = [];
+
+  function openBankImport() {
+    var status = document.getElementById("bank-status");
+    if (status && !bankRows.length) status.textContent = "";
+    renderBankRows();
+  }
+
+  function bankWho() {
+    var w = document.querySelector('#bank-who input[name="bank-who"]:checked');
+    return w ? w.value : "";
+  }
+
+  function readBankScreenshots(files) {
+    var status = document.getElementById("bank-status");
+    var who = bankWho();
+    if (!who) { status.textContent = "First choose whose account this is."; return Promise.resolve(); }
+    files = Array.prototype.slice.call(files || []).filter(function (f) { return /^image\//.test(f.type || "image/"); }).slice(0, 30);
+    if (!files.length) return Promise.resolve();
+    bankRows = [];
+    renderBankRows();
+    var texts = [];
+    status.textContent = "Getting the reader ready…";
+    return getOcrWorker().then(function (worker) {
+      var chain = Promise.resolve();
+      files.forEach(function (file, n) {
+        chain = chain.then(function () {
+          status.textContent = "Reading screenshot " + (n + 1) + " of " + files.length + "…";
+          return decodeImage(file).then(function (img) {
+            var w = img.width || img.naturalWidth || 1, h = img.height || img.naturalHeight || 1;
+            // Small or shrunk screenshots read better made bigger; very long ones are kept under about 6 megapixels.
+            var scale = Math.min(Math.max(1, 1080 / w), 3, Math.sqrt(6000000 / (w * h)));
+            var c = document.createElement("canvas");
+            c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+            var x = c.getContext("2d");
+            x.imageSmoothingQuality = "high";
+            x.drawImage(img, 0, 0, c.width, c.height);
+            if (img.close) img.close();
+            return worker.recognize(c).then(function (res) {
+              texts.push(res && res.data ? res.data.text || "" : "");
+              c.width = c.height = 1;
+            });
+          }).catch(function () { texts.push(""); });
+        });
+      });
+      return chain;
+    }).then(function () {
+      bankLastTexts = texts;
+      var items = parseBankPages(texts, { today: todayYMD() });
+      bankRows = buildBankRows(items, who, entries);
+      var adding = bankRows.filter(function (r) { return r.add; }).length;
+      var inApp = bankRows.filter(function (r) { return r.inApp; }).length;
+      status.textContent = items.length
+        ? "Found " + bankRows.length + " transactions. " + adding + " checked to add" + (inApp ? ", " + inApp + " already in the app" : "") + ". Look them over, then tap Add."
+        : "No transactions were found. Use screenshots of the transaction list itself, with the amounts showing.";
+      renderBankRows();
+    }).catch(function () {
+      status.textContent = "The screenshot reader could not start. Check the connection and try again.";
+    });
+  }
+
+  function renderBankRows() {
+    var box = document.getElementById("bank-list");
+    var addBtn = document.getElementById("bank-add");
+    if (!box) return;
+    box.textContent = "";
+    bankRows.forEach(function (row, idx) {
+      var card = el("div", "bank-row" + (row.add ? "" : " off"));
+      var top = el("label", "bank-top");
+      var cb = el("input"); cb.type = "checkbox"; cb.checked = !!row.add;
+      cb.setAttribute("aria-label", "Add " + row.note);
+      cb.addEventListener("change", function () { row.add = cb.checked; card.classList.toggle("off", !cb.checked); updateBankAdd(); });
+      top.appendChild(cb);
+      var mid = el("span", "bank-what", row.note);
+      top.appendChild(mid);
+      top.appendChild(el("span", "bank-amt " + (row.kind === "income" ? "in" : row.kind === "spending" ? "out" : ""), (row.kind === "income" ? "+" : "") + formatUSD(row.cents)));
+      card.appendChild(top);
+      var ctl = el("div", "bank-ctl");
+      var date = el("input"); date.type = "date"; date.value = row.date; date.setAttribute("aria-label", "Date");
+      date.addEventListener("change", function () { row.date = date.value; });
+      ctl.appendChild(date);
+      var kind = el("select"); kind.setAttribute("aria-label", "Type");
+      [["spending", "Spending"], ["income", "Income"], ["savings", "Savings"], ["skip", "Skip"]].forEach(function (o) {
+        var op = el("option", null, o[1]); op.value = o[0]; if (row.kind === o[0]) op.selected = true; kind.appendChild(op);
+      });
+      ctl.appendChild(kind);
+      var cat = el("select"); cat.setAttribute("aria-label", "Category");
+      var none = el("option", null, "Category…"); none.value = ""; cat.appendChild(none);
+      categories.forEach(function (c) { var op = el("option", null, c); op.value = c; if (row.category === c) op.selected = true; cat.appendChild(op); });
+      cat.addEventListener("change", function () { row.category = cat.value; });
+      ctl.appendChild(cat);
+      var whoSel = el("select"); whoSel.setAttribute("aria-label", "Whose");
+      ["Mitch", "Tonya"].forEach(function (w) { var op = el("option", null, w); op.value = w; if (row.who === w) op.selected = true; whoSel.appendChild(op); });
+      whoSel.addEventListener("change", function () { row.who = whoSel.value; });
+      ctl.appendChild(whoSel);
+      function showFor() {
+        cat.hidden = row.kind !== "spending";
+        whoSel.hidden = !(row.kind === "income" || row.kind === "savings");
+      }
+      kind.addEventListener("change", function () {
+        row.kind = kind.value;
+        if (row.kind === "skip") { row.add = false; cb.checked = false; card.classList.add("off"); updateBankAdd(); }
+        showFor();
+      });
+      showFor();
+      card.appendChild(ctl);
+      if (row.reason) card.appendChild(el("p", "hint", row.reason));
+      if (row.desc && row.desc !== row.note) card.appendChild(el("p", "bank-raw", row.desc));
+      var err = el("p", "error bank-err"); err.id = "bank-err-" + idx; card.appendChild(err);
+      box.appendChild(card);
+    });
+    updateBankAdd();
+  }
+
+  function updateBankAdd() {
+    var addBtn = document.getElementById("bank-add");
+    if (!addBtn) return;
+    var n = bankRows.filter(function (r) { return r.add && r.kind !== "skip"; }).length;
+    addBtn.hidden = !bankRows.length;
+    addBtn.disabled = !n;
+    addBtn.textContent = n ? "Add " + n + " to the app" : "Nothing checked";
+  }
+
+  function addBankRows() {
+    var status = document.getElementById("bank-status");
+    var picked = bankRows.filter(function (r) { return r.add && r.kind !== "skip"; });
+    var bad = 0;
+    bankRows.forEach(function (r, idx) {
+      var err = document.getElementById("bank-err-" + idx);
+      if (err) err.textContent = "";
+      if (!r.add || r.kind === "skip") return;
+      var msg = "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date || "")) msg = "Choose a date.";
+      else if (r.kind === "spending" && !r.category) msg = "Choose a category.";
+      else if ((r.kind === "income" || r.kind === "savings") && r.who !== "Mitch" && r.who !== "Tonya") msg = "Choose Mitch or Tonya.";
+      if (msg) { bad++; if (err) err.textContent = msg; }
+    });
+    if (bad) { status.textContent = bad === 1 ? "One row needs a fix (shown in red)." : bad + " rows need a fix (shown in red)."; return []; }
+    var made = picked.map(function (r) {
+      var e = { id: newId(), type: r.kind, date: r.date, amountCents: r.cents, note: String(r.note || "").slice(0, 200),
+        createdAt: new Date().toISOString(), hasPhoto: false, receiptName: "", synced: false };
+      if (r.kind === "spending") e.category = r.category;
+      else e.who = r.who;
+      return e;
+    });
+    made.forEach(function (e) { entries.push(e); });
+    saveEntries(entries);
+    if (!sheetPullSkipped()) {
+      made.forEach(function (e) { enqueueSync(entrySyncPayload(e)); });
+      flushSyncQueue();
+      setTimeout(pullSheet, 4000);
+    }
+    bankRows = [];
+    renderBankRows();
+    pendingHomeNote = "Added " + made.length + " from the bank screenshots.";
+    location.hash = "#/";
+    return made;
+  }
+
   function showView(name, focusHeading) {
-    ["home", "income", "spend", "savings", "trips", "trip", "trip-form", "report", "categories", "reminders", "approve", "settings"].forEach(function (view) {
+    ["home", "income", "spend", "savings", "trips", "trip", "trip-form", "report", "categories", "reminders", "approve", "settings", "bank"].forEach(function (view) {
       document.getElementById("view-" + view).hidden = view !== name;
     });
     document.body.classList.toggle("with-dock", name === "home");
@@ -3671,6 +4162,7 @@
     if (name === "categories") renderCategories();
     if (name === "reminders") openReminders();
     if (name === "approve") openApprove();
+    if (name === "bank") openBankImport();
     if (focusHeading) {
       var head = document.querySelector("#view-" + name + " h1, #view-" + name + " h2");
       if (head) {
@@ -3697,6 +4189,7 @@
     else if (h.indexOf("#/reminders") === 0) name = "reminders";
     else if (h.indexOf("#/categories") === 0) name = "categories";
     else if (h.indexOf("#/settings") === 0) name = "settings";
+    else if (h.indexOf("#/bank") === 0) name = "bank";
     showView(name, focusHeading);
   }
 
@@ -5399,6 +5892,11 @@
     document.getElementById("week-next").addEventListener("click", function () { weekOffset += 1; renderHome(); });
     document.getElementById("go-income").addEventListener("click", function () { location.hash = "#/income"; });
     document.getElementById("go-spend").addEventListener("click", function () { location.hash = "#/spend"; });
+    document.getElementById("bank-files").addEventListener("change", function (ev) {
+      var files = ev.target.files;
+      readBankScreenshots(files).then(function () { ev.target.value = ""; });
+    });
+    document.getElementById("bank-add").addEventListener("click", addBankRows);
     document.getElementById("go-savings").addEventListener("click", function () { location.hash = "#/savings"; });
     document.getElementById("income-form").addEventListener("submit", onIncomeSubmit);
     document.getElementById("spend-form").addEventListener("submit", onSpendSubmit);
@@ -5616,6 +6114,12 @@
     ordinalDay: ordinalDay,
     mergePulledReminders: mergePulledReminders,
     mergePulledEntries: mergePulledEntries,
+    parseBankPages: parseBankPages,
+    buildBankRows: buildBankRows,
+    readBankScreenshots: readBankScreenshots,
+    bankRows: function () { return bankRows; },
+    bankTexts: function () { return bankLastTexts; },
+    addBankRows: addBankRows,
     enqueueSync: enqueueSync,
     loadSyncQueue: loadSyncQueue,
     setSyncConfig: setSyncConfig,
