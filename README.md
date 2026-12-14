@@ -35,6 +35,17 @@ After the first online open, the page works offline. Income, spending, categorie
 
 **Shipping an update:** edit `index.html`, then bump `VERSION` in `sw.js` and `APP_VERSION` in `index.html` to the same value. The next time the phone opens the app, it picks up the new version.
 
+## Import bank screenshots
+
+Home → **Import bank screenshots**. Pick whose account it is, then choose screenshots of the transaction list from a bank or card app. Overlapping screenshots are fine. The phone reads them itself, with the same reader the receipt scan uses, and nothing is uploaded.
+
+- Every transaction found is listed with a date, type and category guess, so you can check it before tapping **Add**.
+- Rows already in the app (same amount, a close date and a matching word) are left unchecked, so running the same screenshots twice adds nothing.
+- Daily balance rows, transfers between your own accounts, and payments received by a card are skipped.
+- "Save As You Go" round-ups are added together as one savings entry. Transfers to savings accounts on the same day become one savings entry.
+- Card payments go under **Cards**. Checks and anything the app can't place ask you for a category.
+- Works with the Wells Fargo layout (date or "Pending" with the amount, and the description below) and the common card-app layout (description and amount on one line under date headings). Other layouts may need a tweak. Send a screenshot of any row it misreads.
+
 ## Bank and card alerts (optional)
 
 `apps-script/bank-alerts.gs` reads your banks' alert emails (read-only, inside your own Google account) and logs purchases and deposits into the app automatically. Setup steps: [apps-script/BANK-ALERTS.md](apps-script/BANK-ALERTS.md).
@@ -59,6 +70,7 @@ python3 tests/test_app.py
 python3 tests/test_scan.py          # receipt date + category + scan flow
 python3 tests/test_sync_safety.py   # no secrets in code, queue and pull safety
 node tests/test_bank_alerts.js      # bank alert email reader
+python3 tests/test_bank_import.py   # bank screenshot import (made-up data)
 node tests/test_trips.js && node tests/test_report.js && node tests/test_month_rollover.js
 ```
 

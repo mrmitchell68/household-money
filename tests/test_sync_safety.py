@@ -1,4 +1,4 @@
-"""Sync safety (hm-v1.13.0): no secrets in the code, the key and photo data never sit in the
+"""Sync safety (hm-v1.14.0): no secrets in the code, the key and photo data never sit in the
 localStorage queue, entries are only marked synced once a pull shows them, and a bad pull
 cannot wipe entries. System Chrome; Google is never contacted."""
 import re
