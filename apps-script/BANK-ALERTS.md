@@ -1,0 +1,65 @@
+# Bank and card alerts → Money app
+
+Purchases and deposits show up in the Money app by themselves, a few minutes after your bank emails you about them.
+
+**How it stays private:** a small script runs inside your own Google account. It can only *read* Gmail. It cannot send, delete or change email, and it has no bank passwords, so it cannot see your accounts or move money. It only looks at alert emails from your six banks and card companies, and only from the last 3 days. Each email has to pass Gmail's DKIM check for that bank's real domain (for example chase.com), so a fake email can't add entries. No other company is involved unless you turn on phone alerts (step 6).
+
+## 1. Turn on email alerts at each bank and card
+
+Bank app notifications can't be read by the script. Email can. Most banks let you get both, so keep your app notifications on and add email. Set the purchase amount to the lowest the bank allows ($0.01 or $1).
+
+| Where | What to turn on |
+|---|---|
+| **Chase** (app or chase.com → Profile → Alerts) | Card transactions over $0.01 — Email |
+| **Citi** (citi.com → Services → Account Alerts) | Transaction amount over $0.01 (or "any purchase") — Email |
+| **Capital One** (app → Profile → Alerts) | Transaction alerts, all purchases — Email |
+| **Wells Fargo** (Manage Alerts) | Debit card purchase over $0.01; Direct deposit / Deposit posted — Email |
+| **SECU NC** (Member Access → Alert settings) | Debit card alert and Credit card alert, minimum $0.01; Deposit alert — Email |
+| **SC State Credit Union** (online banking → Alerts / eAlerts) | Every debit card transaction; Deposit — Email |
+
+Payments to a card, transfers between your own accounts, statements, declined cards, and sign-in alerts are ignored, so nothing gets counted twice.
+
+## 2. Make the script
+
+1. Go to script.google.com while signed in to the Gmail account that gets the alerts. Click **New project** and name it *Money bank alerts*.
+2. Replace the contents of `Code.gs` with `apps-script/bank-alerts.gs` from this repo.
+3. **Project Settings** (gear) → tick **Show "appsscript.json" manifest file**. Open `appsscript.json` and replace it with `apps-script/appsscript.json`. This turns on the Gmail service and limits the script to read-only Gmail.
+
+## 3. Add the settings (nothing secret goes in the code)
+
+**Project Settings → Script Properties → Add script property:**
+
+| Property | Value |
+|---|---|
+| `SYNC_URL` | Your Household Money web app link ending in `/exec` (the **new** one, after you change the key) |
+| `SYNC_KEY` | The sync key |
+| `MODE` | `preview` |
+| `DEFAULT_WHO` | `Mitch` or `Tonya`: who deposits belong to |
+| `WHO_BY_ACCOUNT` | Optional. Tells deposits apart by account, e.g. `{"1122":"Mitch","9012":"Tonya"}` (last 4 digits) |
+
+## 4. Try it in preview first
+
+1. In the editor, pick `installTrigger` and click **Run**. Google asks for permission. You'll see "read your email", "connect to an external service" (your own sheet's web app), and "Google Sheets" (for the log). Allow.
+2. It runs every 5 minutes from now on. It makes a spreadsheet called **Bank alerts log** in your Drive. Each alert email it checked gets a row saying what it would log.
+3. Make a test purchase or wait for a few real ones. In the log, check that amounts, stores and Spending/Deposit look right. A row marked **check** means the script couldn't read that email. Send me the subject and text of one (you can blank out the card digits) and I'll teach it that format.
+
+## 5. Go live
+
+Change `MODE` to `live`. Alerts from the last 3 days that showed as preview get sent once. New ones show up in the app on both phones the next time each phone syncs.
+
+- **Spending** uses a category guess when the store name is clear (groceries, phones, utilities, medical, online). Otherwise the category is **Needs review**. Open it in the app and pick the right one. The note ends in "(auto)", for example `FOOD LION #2626 · Chase 4321 (auto)`.
+- **Deposits** are logged as Income for the person in `WHO_BY_ACCOUNT` or `DEFAULT_WHO`.
+- **Refunds** are not logged automatically. They show as **check** in the log.
+- If you also scan the paper receipt for something already auto-logged, delete one of the two entries.
+
+## 6. Phone alerts from the Money app (optional)
+
+Your bank apps already alert you right away. If you also want a "logged in Money" alert:
+
+1. Get the Pushover app on each phone (pushover.net) and create an application there to get a token.
+2. Add `PUSHOVER_USER` and `PUSHOVER_TOKEN` script properties.
+3. By default, the alert only says how many transactions were logged, so Pushover never sees amounts or stores. Set `PUSH_DETAIL` to `true` if you want the amount and store in the alert.
+
+## Turn it off
+
+Run `removeTriggers` in the editor, or delete the project. To also take away Gmail access: myaccount.google.com → Security → Third-party connections → *Money bank alerts* → Remove access.

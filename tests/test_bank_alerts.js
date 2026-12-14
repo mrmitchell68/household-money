@@ -1,0 +1,81 @@
+// Bank alert parser: sample alerts in each bank's usual style, fakes blocked, non-purchases skipped.
+// Pure Node. The samples are written to look like real alerts; check the "Bank alerts log" in
+// preview mode against your own emails before switching MODE to live.
+const assert = require("node:assert/strict");
+const B = require("./_load_gs.js")("../apps-script/bank-alerts.gs");
+const by = (n) => B.SENDERS.find((s) => s.name === n);
+const opts = { date: "2026-12-13", defaultWho: "Mitch", whoByAccount: { "9012": "Tonya" } };
+const run = (sender, subject, text) => B.parseAlert({ id: "m1", subject, text }, by(sender), opts);
+
+// Sender and DKIM checks
+assert.equal(B.senderFor("Chase <no.reply.alerts@chase.com>").name, "Chase");
+assert.equal(B.senderFor("alerts@notify.wellsfargo.com").name, "Wells Fargo");
+assert.equal(B.senderFor("Chase <alerts@chase.com.secure-login.net>"), null);
+assert.equal(B.senderFor("x@notchase.com"), null);
+assert.equal(B.dkimPasses(["mx.google.com; dkim=pass header.i=@chase.com header.s=x; spf=pass"], by("Chase")), true);
+assert.equal(B.dkimPasses(["mx.google.com; dkim=pass header.i=@alerts.notify.wellsfargo.com"], by("Wells Fargo")), true);
+assert.equal(B.dkimPasses(["mx.google.com; dkim=pass header.i=@evil.com; spf=pass smtp.mailfrom=chase.com"], by("Chase")), false);
+assert.equal(B.dkimPasses(["mx.google.com; dkim=fail header.i=@chase.com"], by("Chase")), false);
+assert.equal(B.dkimPasses([], by("Chase")), false);
+
+// Chase card
+let r = run("Chase", "Your $54.17 transaction with FOOD LION #2626",
+  "Chase\nYou made a $54.17 transaction\nAccount\nChase Freedom (...4321)\nDate\nDec 13, 2026 at 1:02 PM ET\nMerchant\nFOOD LION #2626\nAmount\n$54.17\nYou are receiving this alert because...");
+assert.equal(r.action, "log"); assert.equal(r.entry.kind, "Spending"); assert.equal(r.entry.amount, 54.17);
+assert.equal(r.entry.category, "Groceries"); assert.match(r.entry.note, /^FOOD LION #2626 · Chase 4321/); assert.equal(r.entry.id, "bank-m1");
+
+// Capital One card
+r = run("Capital One", "A new transaction was charged to your account",
+  "Hi Mitch, As requested, we're notifying you that on December 13, 2026, at SHELL OIL 5744, a pending authorization or purchase in the amount of $41.02 was placed or charged on your Capital One Quicksilver account ending in 7788.");
+assert.equal(r.action, "log"); assert.equal(r.entry.amount, 41.02); assert.match(r.entry.note, /^SHELL OIL 5744 · Capital One 7788/);
+assert.equal(r.entry.category, "Needs review");
+
+// Citi card
+r = run("Citi", "A $129.99 transaction was made on your Costco account",
+  "Citi Alerts\nCard ending in 3344\nMerchant AMAZON MKTPL*AB12C\nDate 12/13/2026\nTime 02:05 PM ET\nAmount $129.99");
+assert.equal(r.action, "log"); assert.equal(r.entry.category, "Online"); assert.match(r.entry.note, /Citi 3344/);
+
+// Wells Fargo debit purchase and deposit
+r = run("Wells Fargo", "Wells Fargo card purchase",
+  "Purchase alert\nA purchase was made with your debit card ending in 5566.\nAmount $8.75\nMerchant detail CVS/PHARMACY #1234\nDate 12/13/2026");
+assert.equal(r.action, "log"); assert.equal(r.entry.kind, "Spending"); assert.equal(r.entry.category, "Medical");
+r = run("Wells Fargo", "Direct deposit posted",
+  "A direct deposit was posted to your account ending in 1122.\nAmount $1,842.10\nFrom: ACME PAYROLL");
+assert.equal(r.action, "log"); assert.equal(r.entry.kind, "Income"); assert.equal(r.entry.who, "Mitch"); assert.equal(r.entry.amount, 1842.10);
+assert.equal(r.entry.category, "");
+
+// SECU deposit to an account mapped to Tonya; SECU debit purchase
+r = run("SECU", "SECU Deposit Alert", "A deposit of $600.00 was posted to your account ending in 9012.");
+// "deposit ... posted" phrased differently: still a deposit
+assert.equal(r.action, "log"); assert.equal(r.entry.kind, "Income"); assert.equal(r.entry.who, "Tonya");
+r = run("SECU", "Debit Card Alert", "Your SECU Visa debit card ending in 4455 was used for a purchase of $23.10 at DOLLAR GENERAL #9 on 12/13/2026.");
+assert.equal(r.action, "log"); assert.equal(r.entry.amount, 23.1); assert.match(r.entry.note, /^DOLLAR GENERAL #9 · SECU 4455/);
+
+// SC State CU, unknown layout: still logged with what it can find
+r = run("SC State CU", "eAlert: Debit Card Transaction", "A debit card transaction of $15.00 posted to share 0001. Description: SUBWAY 33127");
+assert.equal(r.action, "log"); assert.match(r.entry.note, /^SUBWAY 33127/);
+
+// Things that must not be logged
+assert.equal(run("Chase", "Your credit card payment is scheduled", "Payment amount $250.00").action, "skip");
+assert.equal(run("Wells Fargo", "Transfer confirmation", "You transferred $100.00 to savings").action, "skip");
+assert.equal(run("Citi", "Your statement is ready", "Statement balance $812.44").action, "skip");
+assert.equal(run("Capital One", "Transaction declined", "A $12.00 purchase at X was declined").action, "skip");
+assert.equal(run("Chase", "Thank you for your payment", "We received your payment of $300.00").action, "skip");
+assert.equal(run("SECU", "New device sign in", "A new device signed in").action, "skip");
+assert.equal(run("Chase", "Refund posted", "A refund of $20.00 from STORE").action, "check");
+assert.equal(run("Wells Fargo", "Account update", "Something happened").action, "skip");
+// Ads from the banks' marketing addresses or with ad subjects
+const ad = (from, subject, text) => B.parseAlert({ id: "m9", from, subject, text }, by("Capital One"), opts).action;
+assert.equal(ad("Capital One <rewards-and-benefits@communication.capitalone.com>", "Hey Tonya, there's $100 with your name on it", "Earn $100.00 cash bonus at Walmart"), "skip");
+assert.equal(ad("Capital One <capitalone@notification.capitalone.com>", "Limited time offer", "Get $25.00 at Amazon"), "skip");
+assert.equal(ad("Capital One <capitalone@notification.capitalone.com>", "A new transaction was charged to your account", "on Dec 13, 2026, at SHELL OIL 5744, a pending authorization or purchase in the amount of $41.02 was placed on your account ending in 7788."), "log");
+// Real alerts from the usual alert addresses still pass
+assert.equal(B.parseAlert({ id: "c1", from: "Chase <no.reply.alerts@chase.com>", subject: "Your $5.00 transaction with SUBWAY", text: "Merchant SUBWAY Amount $5.00" }, by("Chase"), opts).action, "log");
+assert.equal(B.parseAlert({ id: "w1", from: "Wells Fargo Alerts <alerts@notify.wellsfargo.com>", subject: "Wells Fargo card purchase", text: "Amount $8.75 Merchant detail CVS" }, by("Wells Fargo"), opts).action, "log");
+const noWho = B.parseAlert({ id: "m2", subject: "Direct deposit posted", text: "Amount $10.00 deposit was posted" }, by("Wells Fargo"), { date: "2026-12-13" });
+assert.equal(noWho.action, "check");
+
+// HTML bodies
+assert.match(B.htmlToText("<table><tr><td>Merchant</td><td>FOOD&nbsp;LION</td></tr><tr><td>Amount</td><td>&#36;5.00</td></tr></table>"), /FOOD LION[\s\S]*\$5\.00/);
+
+console.log("bank alert tests: OK");
