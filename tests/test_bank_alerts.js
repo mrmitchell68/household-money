@@ -78,4 +78,8 @@ assert.equal(noWho.action, "check");
 // HTML bodies
 assert.match(B.htmlToText("<table><tr><td>Merchant</td><td>FOOD&nbsp;LION</td></tr><tr><td>Amount</td><td>&#36;5.00</td></tr></table>"), /FOOD LION[\s\S]*\$5\.00/);
 
+// Wells Fargo's daily "Your account update is here" email lists balances, not a purchase.
+assert.equal(run("Wells Fargo", "Your account update is here", "Everyday Checking ...4557 Available balance $620.95 Card purchase").action, "skip");
+assert.equal(run("Wells Fargo", "Your Wells Fargo contact information has been updated", "x").action, "skip");
+
 console.log("bank alert tests: OK");

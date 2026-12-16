@@ -45,7 +45,8 @@ var SKIP_PATTERNS = [
   /\bdeclined\b/i, /\bstatement\b/i, /\bpayment (?:is )?(?:due|scheduled|posted|received|confirmation|reminder)\b/i,
   /\bthank you for your payment\b/i, /\bautopay\b/i, /\btransfer(?:red)?\b/i, /\bbalance (?:alert|is|below|above)\b/i,
   /\bpassword\b/i, /\bsign[- ]?on\b/i, /\bsign[- ]?in\b/i, /\bnew device\b/i, /\bprofile\b/i, /\bverification code\b/i,
-  /\bpayment to (?:your )?(?:chase|citi|capital one|card|credit card)\b/i, /\bcredit card payment\b/i
+  /\bpayment to (?:your )?(?:chase|citi|capital one|card|credit card)\b/i, /\bcredit card payment\b/i,
+  /\baccount update\b/i, /\bdaily (?:balance|summary)\b/i, /\bcontact information\b/i
 ];
 /* Ads and newsletters from the same banks. Their sender names or subjects give them away. */
 var MARKETING_SENDER = /(?:^|[^a-z])(rewards?|offers?|marketing|promo(?:tions)?|communications?|news(?:letter)?|deals|benefits)(?:[^a-z]|$)/i;
