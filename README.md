@@ -50,6 +50,9 @@ Home → **Import bank screenshots**. Pick whose account it is, then choose scre
 
 `apps-script/bank-alerts.gs` reads your banks' alert emails (read-only, inside your own Google account) and logs purchases and deposits into the app automatically. Setup steps: [apps-script/BANK-ALERTS.md](apps-script/BANK-ALERTS.md).
 
+
+**How you know something came in:** entries from bank emails show a blue **🏦 New from bank email** tag, and Home shows a **"N new from bank emails"** banner with the amount spent and received and how many need a category. Tap it to open **From bank emails**, where you can **Edit** (fix the category; saving counts as reviewed), **Delete** (wrong, or you already entered it), or tap **Looks right**. **Mark all as reviewed** does every new one at once. Reviewing is kept on each phone, so Mitch and Tonya each see their own banner. The script's **Bank alerts log** sheet also shows **sent** for each one it added.
+
 ## What it does
 
 - This week and this month: Money in, Money out, and Left (in minus out).
@@ -71,6 +74,7 @@ python3 tests/test_scan.py          # receipt date + category + scan flow
 python3 tests/test_sync_safety.py   # no secrets in code, queue and pull safety
 node tests/test_bank_alerts.js      # bank alert email reader
 python3 tests/test_bank_import.py   # bank screenshot import (made-up data)
+python3 tests/test_bank_email_review.py   # New from bank emails banner and review (made-up data)
 node tests/test_trips.js && node tests/test_report.js && node tests/test_month_rollover.js
 ```
 
