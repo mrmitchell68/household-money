@@ -304,6 +304,18 @@
       margin-bottom: 12px;
     }
     .due-card h2 { font-size: 1.25rem; }
+    /* hm-v1.15.0: entries the bank-email reader added */
+    .auto-banner { display: flex; align-items: center; gap: 12px; background: #eaf2ff; border: 2px solid #2f6fd6; border-radius: 18px; padding: 14px; margin-bottom: 12px; color: inherit; text-decoration: none; }
+    .auto-banner[hidden] { display: none; }
+    .auto-banner .ab-icon { font-size: 1.8rem; line-height: 1; }
+    .auto-banner .ab-main { flex: 1; min-width: 0; }
+    .auto-banner .ab-title { font-weight: 800; font-size: 1.1rem; }
+    .auto-banner .ab-line { color: var(--muted); font-size: 0.95rem; margin-top: 2px; }
+    .auto-banner .ab-go { font-weight: 800; color: #2f6fd6; white-space: nowrap; }
+    .auto-tag { display: inline-block; margin-top: 4px; font-size: 0.8rem; font-weight: 750; color: #2f6fd6; background: #eaf2ff; border-radius: 999px; padding: 2px 8px; }
+    .auto-tag.new { color: #fff; background: #2f6fd6; }
+    .auto-tag.needs { color: #8a5a00; background: #fff3d6; }
+    .entry.auto-new { box-shadow: inset 4px 0 0 #2f6fd6; }
     .due-line { margin: 6px 0 0; font-weight: 750; }
     .due-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .due-actions .btn { margin-top: 8px; }
@@ -372,6 +384,11 @@
 
   <div class="wrap">
     <div id="view-home">
+      <a class="auto-banner" id="auto-banner" href="#/from-email" hidden>
+        <span class="ab-icon" aria-hidden="true">🏦</span>
+        <span class="ab-main"><span class="ab-title" id="auto-banner-title">New from bank emails</span><span class="ab-line" id="auto-banner-line" style="display:block"></span></span>
+        <span class="ab-go">Review ›</span>
+      </a>
       <div id="due-list" aria-live="polite"></div>
       <p class="hint" id="home-status" aria-live="polite"></p>
       <section class="panel" id="home-trip" hidden aria-labelledby="home-trip-title">
@@ -756,6 +773,16 @@
       <button class="btn btn-primary btn-block" id="bank-add" type="button" hidden>Add</button>
     </div>
 
+    <div id="view-autos" hidden>
+      <a class="back" href="#/">Back</a>
+      <h2>From bank emails</h2>
+      <p class="sub">These were added by the bank-email reader. Their note ends in “(auto)”. Check each one: tap <b>Edit</b> to fix the category or amount, <b>Delete</b> if it’s wrong or already entered, or <b>Looks right</b>. Reviewing is kept on this phone, so each of you reviews on your own phone.</p>
+      <div id="autos-new"></div>
+      <button class="btn btn-primary btn-block" id="autos-all-ok" type="button" hidden>Mark all as reviewed</button>
+      <h3 style="margin-top:18px">Reviewed in the last 30 days</h3>
+      <div id="autos-done"></div>
+    </div>
+
     <div id="view-settings" hidden>
       <a class="back" href="#/">Back</a>
       <h2>Settings</h2>
@@ -820,7 +847,7 @@
   // The sync address and key are private. They are typed into Settings on each phone
   // and kept only on that phone. They are never written into this file, because the
   // repo and the GitHub Pages site can be read by anyone.
-  var APP_VERSION = "hm-v1.14.0";
+  var APP_VERSION = "hm-v1.15.0";
   var KEY_SYNC_URL = "hm.sync.url";
   var KEY_SYNC_TOKEN = "hm.sync.token";
   var SYNC_URL_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
@@ -2931,6 +2958,7 @@
 
   function renderHome() {
     renderDueBanners();
+    renderAutoBanner();
     var now = new Date();
     var today = todayYMD(now);
     var monthStart = monthStartYMD(now);
@@ -2996,6 +3024,12 @@
     if (e.note) meta += " · " + e.note;
     main.appendChild(el("div", "entry-meta", meta));
     if (e.receiptName) main.appendChild(el("div", "receipt-name", e.receiptName));
+    if (isBankEmailEntry(e)) {   // hm-v1.15.0
+      var fresh = !autoReviewed[e.id];
+      if (fresh) row.classList.add("auto-new");
+      main.appendChild(el("span", "auto-tag" + (fresh ? " new" : ""), fresh ? "🏦 New from bank email" : "🏦 From bank email"));
+      if (e.type === "spending" && needsCategory(e)) { main.appendChild(document.createTextNode(" ")); main.appendChild(el("span", "auto-tag needs", "Pick a category")); }
+    }
     if (e.receiptCopy === "sent" || e.receiptCopy === "retry") {
       main.appendChild(el("div", "receipt-copy", receiptCopyMessage(e.receiptCopy === "sent")));
     }
@@ -4141,7 +4175,7 @@
   }
 
   function showView(name, focusHeading) {
-    ["home", "income", "spend", "savings", "trips", "trip", "trip-form", "report", "categories", "reminders", "approve", "settings", "bank"].forEach(function (view) {
+    ["home", "income", "spend", "savings", "trips", "trip", "trip-form", "report", "categories", "reminders", "approve", "settings", "bank", "autos"].forEach(function (view) {
       document.getElementById("view-" + view).hidden = view !== name;
     });
     document.body.classList.toggle("with-dock", name === "home");
@@ -4163,6 +4197,7 @@
     if (name === "reminders") openReminders();
     if (name === "approve") openApprove();
     if (name === "bank") openBankImport();
+    if (name === "autos") renderAutos();
     if (focusHeading) {
       var head = document.querySelector("#view-" + name + " h1, #view-" + name + " h2");
       if (head) {
@@ -4190,6 +4225,7 @@
     else if (h.indexOf("#/categories") === 0) name = "categories";
     else if (h.indexOf("#/settings") === 0) name = "settings";
     else if (h.indexOf("#/bank") === 0) name = "bank";
+    else if (h.indexOf("#/from-email") === 0) name = "autos";
     showView(name, focusHeading);
   }
 
@@ -4205,6 +4241,7 @@
     if (!who) { err.textContent = "Choose Mitch or Tonya."; return; }
     if (!date) { err.textContent = "Choose a date."; return; }
     if (cents == null) { err.textContent = "Enter an amount more than zero."; document.getElementById("income-amount").focus(); return; }
+    if (editingEntryId && /^bank-/.test(editingEntryId)) markAutoReviewed([editingEntryId]);   // hm-v1.15.0
     var existing = editingEntryId ? findEntry(editingEntryId) : null;
     if (existing && existing.type !== "income") existing = null;
     saving = true;
@@ -4338,6 +4375,7 @@
     if (!picked) { err.textContent = "Choose a category."; return; }
     if (!date) { err.textContent = "Choose a date."; return; }
     if (cents == null) { err.textContent = "Enter an amount more than zero."; document.getElementById("spend-amount").focus(); return; }
+    if (editingEntryId && /^bank-/.test(editingEntryId)) markAutoReviewed([editingEntryId]);   // hm-v1.15.0: saving an emailed entry counts as reviewing it
     var remindOn = document.getElementById("spend-remind").checked;
     var remindDays = null;
     var remindTime = "09:00";
@@ -5266,6 +5304,88 @@
     renderReminderList();
     checkReminders();
   }
+
+  /* ---------- hm-v1.15.0: entries added from bank emails ----------
+     The Apps Script bank-alert reader sends entries with id "bank-<Gmail id>" and a note ending "(auto)".
+     Which ones have been looked at is kept on this phone (hm.autoReviewed.v1: { id: ISO time reviewed }). */
+  var KEY_AUTO_REVIEWED = "hm.autoReviewed.v1";
+  var autoReviewed = loadAutoReviewed();
+  function loadAutoReviewed() {
+    try { var o = JSON.parse(localStorage.getItem(KEY_AUTO_REVIEWED) || "{}"); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; }
+    catch (err) { return {}; }
+  }
+  function saveAutoReviewed() {
+    var keep = {};   // forget ids whose entries are gone, so the list can't grow forever
+    entries.forEach(function (e) { if (e && autoReviewed[e.id]) keep[e.id] = autoReviewed[e.id]; });
+    autoReviewed = keep;
+    try { localStorage.setItem(KEY_AUTO_REVIEWED, JSON.stringify(keep)); } catch (err) {}
+  }
+  function isBankEmailEntry(e) {
+    return !!e && (/^bank-/.test(String(e.id || "")) || /\(auto\)\s*$/.test(String(e.note || "")));
+  }
+  function needsCategory(e) {
+    var c = String(e.category || "").trim().toLowerCase();
+    return !c || c === "needs review";
+  }
+  function bankEmailSummary(list, reviewed) {
+    var fresh = [], outCents = 0, inCents = 0, needs = 0;
+    list.forEach(function (e) {
+      if (!isBankEmailEntry(e) || reviewed[e.id]) return;
+      fresh.push(e);
+      if (e.type === "spending") { outCents += e.amountCents || 0; if (needsCategory(e)) needs++; }
+      else inCents += e.amountCents || 0;
+    });
+    fresh.sort(function (a, b) { return String(b.date || "").localeCompare(String(a.date || "")) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")); });
+    return { fresh: fresh, outCents: outCents, inCents: inCents, needs: needs };
+  }
+  function markAutoReviewed(ids) {
+    var at = new Date().toISOString();
+    ids.forEach(function (id) { autoReviewed[id] = at; });
+    saveAutoReviewed();
+  }
+  function renderAutoBanner() {
+    var box = document.getElementById("auto-banner");
+    if (!box) return;
+    var s = bankEmailSummary(entries, autoReviewed), n = s.fresh.length;
+    box.hidden = !n;
+    if (!n) return;
+    document.getElementById("auto-banner-title").textContent = n + " new from bank email" + (n === 1 ? "" : "s");
+    var parts = [];
+    if (s.outCents) parts.push(formatUSD(s.outCents) + " spent");
+    if (s.inCents) parts.push(formatUSD(s.inCents) + " in");
+    if (s.needs) parts.push(s.needs + " need" + (s.needs === 1 ? "s" : "") + " a category");
+    document.getElementById("auto-banner-line").textContent = parts.join(" · ");
+  }
+  function renderAutos() {
+    var s = bankEmailSummary(entries, autoReviewed);
+    var box = document.getElementById("autos-new"), done = document.getElementById("autos-done"), all = document.getElementById("autos-all-ok");
+    revokeThumbs();
+    box.textContent = ""; done.textContent = "";
+    if (!s.fresh.length) box.appendChild(el("p", "empty", "Nothing new. When the bank-email reader adds something, it shows up here and on Home."));
+    s.fresh.forEach(function (e) {
+      var row = entryRow(e);
+      var ok = el("button", "delete-btn", "Looks right");
+      ok.type = "button";
+      ok.setAttribute("aria-label", "Mark reviewed " + formatUSD(e.amountCents));
+      ok.addEventListener("click", function () { markAutoReviewed([e.id]); renderAutos(); });
+      var acts = row.querySelector(".row-actions");
+      if (acts) acts.insertBefore(ok, acts.firstChild);
+      box.appendChild(row);
+    });
+    all.hidden = s.fresh.length < 2;
+    var since = new Date(Date.now() - 30 * 86400000).toISOString();
+    var old = entries.filter(function (e) { return isBankEmailEntry(e) && autoReviewed[e.id] && String(autoReviewed[e.id]) >= since; })
+      .sort(function (a, b) { return String(b.date || "").localeCompare(String(a.date || "")); });
+    if (!old.length) done.appendChild(el("p", "empty", "None yet."));
+    old.forEach(function (e) { done.appendChild(entryRow(e)); });
+    s.fresh.concat(old).forEach(function (e) { if (e.hasPhoto) attachThumb(e.id); });
+  }
+  document.addEventListener("click", function (ev) {
+    if (ev.target && ev.target.id === "autos-all-ok") {
+      markAutoReviewed(bankEmailSummary(entries, autoReviewed).fresh.map(function (e) { return e.id; }));
+      renderAutos();
+    }
+  });
 
   function renderDueBanners() {
     var box = document.getElementById("due-list");
