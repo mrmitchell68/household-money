@@ -45,12 +45,18 @@ var SKIP_PATTERNS = [
   /\bdeclined\b/i, /\bstatement\b/i, /\bpayment (?:is )?(?:due|scheduled|posted|received|confirmation|reminder)\b/i,
   /\bthank you for your payment\b/i, /\bautopay\b/i, /\btransfer(?:red)?\b/i, /\bbalance (?:alert|is|below|above)\b/i,
   /\bpassword\b/i, /\bsign[- ]?on\b/i, /\bsign[- ]?in\b/i, /\bnew device\b/i, /\bprofile\b/i, /\bverification code\b/i,
-  /\bpayment to (?:your )?(?:chase|citi|capital one|card|credit card)\b/i, /\bcredit card payment\b/i
+  /\bpayment to (?:your )?(?:chase|citi|capital one|card|credit card)\b/i, /\bcredit card payment\b/i,
+  /\baccount update\b/i, /\bdaily (?:balance|summary)\b/i, /\bcontact information\b/i
 ];
 /* Ads and newsletters from the same banks. Their sender names or subjects give them away. */
 var MARKETING_SENDER = /(?:^|[^a-z])(rewards?|offers?|marketing|promo(?:tions)?|communications?|news(?:letter)?|deals|benefits)(?:[^a-z]|$)/i;
 var MARKETING_SUBJECT = /\b(offer|rewards?|bonus|earn|exclusive|pre-?approved|congratulations|with your name on it|you(?:'|\u2019)re invited|limited time|upgrade|apply now|points)\b/i;
-var DEPOSIT_PATTERNS = [/\bdirect deposit\b/i, /\bdeposit (?:was |has been )?(?:posted|made|received)\b/i, /\bdeposit alert\b/i, /\bpayroll\b/i];
+var DEPOSIT_PATTERNS = [/\bdirect deposit\b/i, /\bdeposit (?:was |has been )?(?:posted|made|received)\b/i, /\bdeposit alert\b/i, /\bpayroll\b/i,
+  /\bgot paid\b/i, /\bdeposit amount\b/i, /\bdeposit is available\b/i, /\bearly pay day\b/i];
+/* A clear deposit alert (Wells Fargo "You just got paid early!" also shows "Available balance") is not
+   skipped for mentioning the balance. Transfers and declines are still skipped. */
+var STRONG_DEPOSIT = [/\bgot paid\b/i, /\bdeposit amount\b/i, /\bdirect deposit\b/i, /\bdeposit (?:was |has been )?(?:posted|made|received)\b/i];
+var ALWAYS_SKIP = [/\bdeclined\b/i, /\btransfer(?:red)?\b/i];
 var REFUND_PATTERNS = [/\brefund\b/i, /\breturn(?:ed)? credit\b/i, /\bcredit (?:was )?posted\b/i];
 
 /* A small first guess. Anything not matched goes to "Needs review" in the app. */
@@ -105,7 +111,9 @@ function squash(s) {
 }
 
 function findAmountCents(text) {
-  var labeled = text.match(/\bAmount\b[^$\d\n]{0,20}\$\s?([\d,]+\.\d{2})/i);
+  // "Deposit amount:" / "Amount" label first, even when the dollar figure is on the next line;
+  // never a balance ("Available balance: $422.44").
+  var labeled = text.match(/\b(?:Deposit |Transaction |Purchase )?Amount\b[^$\d]{0,20}\$\s?([\d,]+\.\d{2})/i);
   var m = labeled || text.match(/\$\s?([\d,]+\.\d{2})/);
   if (!m) return 0;
   return Math.round(parseFloat(m[1].replace(/,/g, "")) * 100);
@@ -159,7 +167,10 @@ function parseAlert(msg, sender, opts) {
   if (MARKETING_SENDER.test(fromAddr) || MARKETING_SUBJECT.test(subject)) {
     return { action: "skip", reason: "ad or newsletter, not a transaction alert" };
   }
+  var head = subject + "\n" + text.slice(0, 600);
+  var clearDeposit = !sender.card && STRONG_DEPOSIT.some(function (p) { return p.test(head); });
   for (var i = 0; i < SKIP_PATTERNS.length; i++) {
+    if (clearDeposit && !ALWAYS_SKIP.some(function (p) { return p.source === SKIP_PATTERNS[i].source; })) continue;
     if (SKIP_PATTERNS[i].test(subject) || SKIP_PATTERNS[i].test(text.slice(0, 600))) {
       return { action: "skip", reason: "not a purchase or deposit (" + SKIP_PATTERNS[i].source.replace(/\\b/g, "") + ")" };
     }
