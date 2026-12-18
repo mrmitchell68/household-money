@@ -78,4 +78,22 @@ assert.equal(noWho.action, "check");
 // HTML bodies
 assert.match(B.htmlToText("<table><tr><td>Merchant</td><td>FOOD&nbsp;LION</td></tr><tr><td>Amount</td><td>&#36;5.00</td></tr></table>"), /FOOD LION[\s\S]*\$5\.00/);
 
+// Wells Fargo's daily "Your account update is here" email lists balances, not a purchase.
+assert.equal(run("Wells Fargo", "Your account update is here", "Everyday Checking ...4557 Available balance $620.95 Card purchase").action, "skip");
+assert.equal(run("Wells Fargo", "Your Wells Fargo contact information has been updated", "x").action, "skip");
+
+// Wells Fargo Early Pay Day paycheck (Dec 17, 2026 email, as read from the user's screenshot): logged as
+// income for the deposit amount, not the available balance, even though it mentions the balance.
+r = run("Wells Fargo", "You just got paid early!",
+  "WELLS FARGO\n$146.53 is now in account ...4557\nYour deposit is available right now with Early Pay Day1.\nDeposit amount:\n$146.53\nDeposited by:\nPREMIEREQU468256 PAYROLL 121826 2273040 Mitchell A Henderson\nAvailable balance:\n$422.44\nYour available balance is $422.44.\nThis amount will show as pending until your deposit is received, but you can use the money now.\nGo to accounts\nLearn more about how Early Pay Day works.");
+assert.equal(r.action, "log"); assert.equal(r.entry.kind, "Income"); assert.equal(r.entry.amount, 146.53);
+assert.equal(r.entry.who, "Mitch"); assert.match(r.entry.note, /^Deposit · Wells Fargo 4557 \(auto\)$/);
+// balance listed before the deposit amount: still the deposit amount
+r = run("Wells Fargo", "You just got paid early!", "Available balance: $422.44\nDeposit amount: $146.53\naccount ...4557");
+assert.equal(r.entry.amount, 146.53);
+// a deposit-looking transfer between your own accounts is still skipped; balance summaries still skipped
+assert.equal(run("Wells Fargo", "Transfer deposit posted", "You transferred $100.00 to savings. Your deposit was posted.").action, "skip");
+assert.equal(run("Wells Fargo", "Your account update is here", "Everyday Checking ...4557 Available balance $620.95 Card purchase").action, "skip");
+assert.equal(run("Wells Fargo", "Balance alert", "Your available balance is $25.00 on account ...4557").action, "skip");
+
 console.log("bank alert tests: OK");

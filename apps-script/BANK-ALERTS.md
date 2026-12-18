@@ -63,3 +63,12 @@ Your bank apps already alert you right away. If you also want a "logged in Money
 ## Turn it off
 
 Run `removeTriggers` in the editor, or delete the project. To also take away Gmail access: myaccount.google.com → Security → Third-party connections → *Money bank alerts* → Remove access.
+
+## Updating the script later
+
+When this file changes, open each person's **Money bank alerts** project at script.google.com, select everything in `Code.gs`, and paste the new `apps-script/bank-alerts.gs` over it. Then tap **Save**. Script Properties (`MODE`, `DEFAULT_WHO`, the app address and key) and the log sheet are kept.
+
+The newest copy is at https://raw.githubusercontent.com/mrmitchell68/household-money/main/apps-script/bank-alerts.gs
+
+**Dec 17, 2026:** Wells Fargo "Your account update is here" balance emails are skipped. Clear deposit alerts such as Wells Fargo "You just got paid early!" are logged as income for the **Deposit amount**, even though they also show the available balance.
+
