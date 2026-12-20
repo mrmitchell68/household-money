@@ -1,11 +1,13 @@
 /* Household Money service worker.
-   cache-bust: hm-v1.15.0
+   cache-bust: hm-v1.16.0
    A service worker cannot network-first its own script. Bump VERSION to refresh the shell.
    The page posts "skipWaiting" so an update takes control. This file is not put in the cache.
-   Bill reminders are checked while the page is open (on load and on a timer). There is no
-   push subscription. If the phone has the app fully closed, this worker does not wake up
-   to notify. notificationclick only runs after a notification was already shown. */
-const VERSION = "hm-v1.15.0";
+   Bill reminders are checked while the page is open (on load and on a timer).
+   Bank-email notifications come as an empty push from the bank alerts script (the hub).
+   The worker then asks the hub for the text with this phone's own code, which the page keeps
+   in the "hm-push" cache. It never has the sync key. A push always shows a notification,
+   because phones turn off push for apps that get one without showing anything. */
+const VERSION = "hm-v1.16.0";
 const SHELL_CACHE = VERSION + "-shell";
 const SHELL = [
   "./",
@@ -107,4 +109,85 @@ self.addEventListener("notificationclick", (event) => {
       return self.clients.openWindow(url.href);
     }
   })());
+});
+
+const PUSH_CACHE = "hm-push";
+const PUSH_CONFIG_URL = "./__push-config";
+const HUB_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
+
+async function readPushConfig() {
+  try {
+    const cache = await caches.open(PUSH_CACHE);
+    const res = await cache.match(PUSH_CONFIG_URL);
+    if (!res) return null;
+    const cfg = await res.json();
+    return cfg && HUB_PATTERN.test(cfg.hub || "") && cfg.phoneId ? cfg : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function hubPost(cfg, body) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const res = await fetch(cfg.hub, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(body),
+      signal: ctl.signal
+    });
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function b64urlToBytes(s) {
+  s = String(s).replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+self.addEventListener("push", (event) => {
+  event.waitUntil((async () => {
+    let msg = { title: "New from bank emails", body: "Tap to review them in Money.", hash: "#/from-email" };
+    try {
+      const cfg = await readPushConfig();
+      if (cfg) {
+        const data = await hubPost(cfg, { action: "pushLatest", phoneId: cfg.phoneId });
+        if (data && data.ok && typeof data.title === "string") {
+          msg = {
+            title: data.title.slice(0, 80),
+            body: String(data.body || "").slice(0, 200),
+            hash: typeof data.hash === "string" && data.hash.indexOf("#/") === 0 ? data.hash : msg.hash
+          };
+        }
+      }
+    } catch (e) {}
+    await self.registration.showNotification(msg.title, {
+      body: msg.body,
+      tag: "hm-bank",
+      renotify: true,
+      icon: "./icons/icon-192.png",
+      badge: "./icons/icon-192.png",
+      data: { hash: msg.hash }
+    });
+  })());
+});
+
+// The push service can replace this phone's push address. Tell the hub the new one.
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    const cfg = await readPushConfig();
+    if (!cfg || !cfg.publicKey) return;
+    let sub = event.newSubscription;
+    if (!sub) {
+      sub = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(cfg.publicKey) });
+    }
+    await hubPost(cfg, { action: "pushRenew", phoneId: cfg.phoneId, endpoint: sub.endpoint });
+  })().catch(() => {}));
 });

@@ -111,5 +111,5 @@ assert(html.includes("report-omit-line"));
 assert(html.includes('id="report-entries-wrap" open') || html.includes("details.open = true"));
 assert(html.includes("@media print") && html.includes(".report-omitted"));
 const sw = fs.readFileSync(__dirname + "/../sw.js", "utf8");
-assert(sw.includes('VERSION = "hm-v1.15.0"') && html.includes('APP_VERSION = "hm-v1.15.0"'));
+assert(sw.includes('VERSION = "hm-v1.16.0"') && html.includes('APP_VERSION = "hm-v1.16.0"'));
 console.log("report tests: OK");
