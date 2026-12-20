@@ -342,27 +342,29 @@ var PUSH_SUBJECT = "https://mrmitchell68.github.io/household-money/";
 var REVIEW_HASH = "#/from-email";
 
 /* ---- P-256 ECDSA (ES256) for the VAPID signature. Apps Script has no built-in ECDSA. ---- */
+/* BigInt(0) and not 0n: the Apps Script editor refuses to save BigInt literals. */
+var BN0 = BigInt(0), BN1 = BigInt(1), BN2 = BigInt(2), BN3 = BigInt(3), BN4 = BigInt(4), BN8 = BigInt(8);
 var EC_P = BigInt("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
 var EC_N = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
 var EC_B = BigInt("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b");
 var EC_G = [BigInt("0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"),
   BigInt("0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")];
 
-function ecMod_(a, m) { var r = a % m; return r < 0n ? r + m : r; }
+function ecMod_(a, m) { var r = a % m; return r < BN0 ? r + m : r; }
 function ecInv_(a, m) {
-  var lo = 1n, hi = 0n, low = ecMod_(a, m), high = m;
-  while (low > 1n) { var q = high / low; var t1 = hi - lo * q, t2 = high - low * q; hi = lo; high = low; lo = t1; low = t2; }
+  var lo = BN1, hi = BN0, low = ecMod_(a, m), high = m;
+  while (low > BN1) { var q = high / low; var t1 = hi - lo * q, t2 = high - low * q; hi = lo; high = low; lo = t1; low = t2; }
   return ecMod_(lo, m);
 }
 /* Points in Jacobian form [X, Y, Z]; null is the point at infinity. */
 function ecDouble_(P) {
-  if (!P || P[1] === 0n) return null;
+  if (!P || P[1] === BN0) return null;
   var p = EC_P, X = P[0], Y = P[1], Z = P[2];
-  var YY = Y * Y % p, S = 4n * X * YY % p, ZZ = Z * Z % p;
-  var M = 3n * (X - ZZ) * (X + ZZ) % p;
-  var X3 = ecMod_(M * M - 2n * S, p);
-  var Y3 = ecMod_(M * (S - X3) - 8n * YY * YY, p);
-  var Z3 = 2n * Y * Z % p;
+  var YY = Y * Y % p, S = BN4 * X * YY % p, ZZ = Z * Z % p;
+  var M = BN3 * (X - ZZ) * (X + ZZ) % p;
+  var X3 = ecMod_(M * M - BN2 * S, p);
+  var Y3 = ecMod_(M * (S - X3) - BN8 * YY * YY, p);
+  var Z3 = BN2 * Y * Z % p;
   return [X3, Y3, Z3];
 }
 function ecAdd_(P, Q) {
@@ -374,21 +376,21 @@ function ecAdd_(P, Q) {
   if (U1 === U2) return S1 === S2 ? ecDouble_(P) : null;
   var H = ecMod_(U2 - U1, p), R = ecMod_(S2 - S1, p);
   var HH = H * H % p, HHH = H * HH % p, V = U1 * HH % p;
-  var X3 = ecMod_(R * R - HHH - 2n * V, p);
+  var X3 = ecMod_(R * R - HHH - BN2 * V, p);
   var Y3 = ecMod_(R * (V - X3) - S1 * HHH, p);
   var Z3 = P[2] * Q[2] % p * H % p;
   return [X3, Y3, Z3];
 }
 function ecMul_(k, pt) {
-  var R = null, Q = [pt[0], pt[1], 1n];
-  while (k > 0n) { if (k & 1n) R = ecAdd_(R, Q); Q = ecDouble_(Q); k >>= 1n; }
+  var R = null, Q = [pt[0], pt[1], BN1];
+  while (k > BN0) { if (k & BN1) R = ecAdd_(R, Q); Q = ecDouble_(Q); k >>= BN1; }
   if (!R) return null;
   var zi = ecInv_(R[2], EC_P), zi2 = zi * zi % EC_P;
   return [R[0] * zi2 % EC_P, R[1] * zi2 % EC_P * zi % EC_P];
 }
 function ecOnCurve_(pt) {
   var x = pt[0], y = pt[1];
-  return ecMod_(y * y - (x * x * x - 3n * x + EC_B), EC_P) === 0n;
+  return ecMod_(y * y - (x * x * x - BN3 * x + EC_B), EC_P) === BN0;
 }
 
 function bytesToBig_(b) { var h = "0x0"; for (var i = 0; i < b.length; i++) h += ("0" + (b[i] & 255).toString(16)).slice(-2); return BigInt(h); }
@@ -414,7 +416,7 @@ function rfc6979K_(d, h1) {
   while (true) {
     V = hmac_(K, V);
     var k = bytesToBig_(V);
-    if (k > 0n && k < EC_N) return k;
+    if (k > BN0 && k < EC_N) return k;
     K = hmac_(K, V.concat([0])); V = hmac_(K, V);
   }
 }
@@ -424,17 +426,17 @@ function es256Sign_(privBytes, msgBytes) {
   var k = rfc6979K_(d, h1);
   var R = ecMul_(k, EC_G), r = ecMod_(R[0], EC_N);
   var s = ecMod_(ecInv_(k, EC_N) * (e + r * d), EC_N);
-  if (s > EC_N / 2n) s = EC_N - s;
+  if (s > EC_N / BN2) s = EC_N - s;
   return bigToBytes_(r, 32).concat(bigToBytes_(s, 32));
 }
 
 function es256Verify_(pubBytes, msgBytes, sig) {
   var Q = [bytesToBig_(pubBytes.slice(1, 33)), bytesToBig_(pubBytes.slice(33, 65))];
   var r = bytesToBig_(sig.slice(0, 32)), s = bytesToBig_(sig.slice(32, 64)), e = bytesToBig_(sha256_(msgBytes));
-  if (r <= 0n || r >= EC_N || s <= 0n || s >= EC_N || !ecOnCurve_(Q)) return false;
+  if (r <= BN0 || r >= EC_N || s <= BN0 || s >= EC_N || !ecOnCurve_(Q)) return false;
   var w = ecInv_(s, EC_N);
   var A = ecMul_(ecMod_(e * w, EC_N), EC_G), B = ecMul_(ecMod_(r * w, EC_N), Q);
-  var Ja = A ? [A[0], A[1], 1n] : null, Jb = B ? [B[0], B[1], 1n] : null;
+  var Ja = A ? [A[0], A[1], BN1] : null, Jb = B ? [B[0], B[1], BN1] : null;
   var S = ecAdd_(Ja, Jb);
   if (!S) return false;
   var zi = ecInv_(S[2], EC_P);
@@ -445,7 +447,7 @@ function makeVapidKeys_() {
   var seed = [];
   for (var i = 0; i < 6; i++) seed = seed.concat(utf8_(Utilities.getUuid()));
   seed = seed.concat(utf8_(String(Date.now()) + Math.random()));
-  var d = ecMod_(bytesToBig_(sha256_(seed)), EC_N - 1n) + 1n;
+  var d = ecMod_(bytesToBig_(sha256_(seed)), EC_N - BN1) + BN1;
   var Q = ecMul_(d, EC_G);
   return { priv: b64u_(bigToBytes_(d, 32)), pub: b64u_([4].concat(bigToBytes_(Q[0], 32), bigToBytes_(Q[1], 32))) };
 }
