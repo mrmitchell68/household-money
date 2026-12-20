@@ -826,6 +826,15 @@
       </form>
       <p id="sync-diag" class="sub" role="status">Not synced yet.</p>
       <button class="btn btn-primary btn-block" id="sync-now" type="button">Sync now</button>
+      <h3>Notifications</h3>
+      <p class="sub">Get a notification when bank emails add transactions to Money, even when the app is closed. It says how many came in, what was spent and received, and how many need a category. Tap it to review them.</p>
+      <p class="sub">Paste the <strong>bank alerts link</strong> (the Money bank alerts web app link that ends in /exec, not the sync address). Connect Sync first. Do this once on each phone. On iPhone, open Money from its Home Screen icon.</p>
+      <label class="field" for="push-hub">Bank alerts link</label>
+      <input id="push-hub" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
+      <p id="push-status" class="sub" role="status"></p>
+      <button class="btn btn-primary btn-block" id="push-on" type="button">Turn on notifications</button>
+      <button class="btn btn-block" id="push-test" type="button" hidden>Send a test notification</button>
+      <button class="btn btn-block" id="push-off" type="button" hidden>Turn off on this phone</button>
       <h3>Shared log</h3>
       <p><a class="sheet-link" id="sheet-link" href="https://docs.google.com/spreadsheets/d/15Yk4zozMPdaJEURppm4JmCXb--HyCgOPW8-31RTd_8g/edit" target="_blank" rel="noopener noreferrer">Shared Google Sheet</a></p>
       <p class="sub">Income and spending saved on either phone show up on the other phone when each app is opened online, because both read the shared sheet. Photos stay on the phone that took them. A copy goes to the Receipts folder in Google Drive when you save. The other phone sees the receipt file name only.</p>
@@ -847,7 +856,7 @@
   // The sync address and key are private. They are typed into Settings on each phone
   // and kept only on that phone. They are never written into this file, because the
   // repo and the GitHub Pages site can be read by anyone.
-  var APP_VERSION = "hm-v1.15.0";
+  var APP_VERSION = "hm-v1.16.0";
   var KEY_SYNC_URL = "hm.sync.url";
   var KEY_SYNC_TOKEN = "hm.sync.token";
   var SYNC_URL_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
@@ -6172,6 +6181,223 @@
     if (sheetPullSkipped()) { setSyncDiag("Sync is off on localhost."); return; }
     refreshFromSheet();
   });
+  /* ---- Phone notifications (Web Push) ----
+     The bank alerts script (the "hub") keeps a list of phones and sends each one an empty push
+     when bank emails add transactions. The service worker then asks the hub for the text with
+     this phone's own code (phoneId). The sync key is sent only when turning notifications on,
+     and the service worker never sees it. */
+  var KEY_PUSH = "hm.push.v1";
+  var PUSH_CACHE = "hm-push";
+  var PUSH_CONFIG_URL = "./__push-config";
+
+  function loadPush() {
+    try {
+      var p = JSON.parse(localStorage.getItem(KEY_PUSH) || "null");
+      return p && typeof p === "object" && SYNC_URL_PATTERN.test(p.hub || "") ? p : null;
+    } catch (e) { return null; }
+  }
+
+  function savePush(p) {
+    try {
+      if (p) localStorage.setItem(KEY_PUSH, JSON.stringify(p));
+      else localStorage.removeItem(KEY_PUSH);
+    } catch (e) {}
+    if (!window.caches) return Promise.resolve();
+    return caches.open(PUSH_CACHE).then(function (c) {
+      if (!p) return c.delete(PUSH_CONFIG_URL);
+      return c.put(PUSH_CONFIG_URL, new Response(JSON.stringify({ hub: p.hub, phoneId: p.phoneId, publicKey: p.publicKey }), {
+        headers: { "Content-Type": "application/json" }
+      }));
+    }).catch(function () {});
+  }
+
+  function isIOS() {
+    return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
+
+  function pushUnsupported() {
+    if ("serviceWorker" in navigator && window.PushManager && window.Notification) return "";
+    var standalone = navigator.standalone === true || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+    if (isIOS() && !standalone) return "On iPhone, open Money from its Home Screen icon (not from Safari), then turn this on. It needs iOS 16.4 or later.";
+    if (isIOS()) return "This iPhone can't get notifications from Money. Update to iOS 16.4 or later.";
+    return "This browser can't get notifications from Money. Open Money in Chrome.";
+  }
+
+  function b64url(bytes) {
+    var s = "";
+    for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function unb64url(s) {
+    s = String(s).replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function newPhoneId() {
+    var b = new Uint8Array(24);
+    crypto.getRandomValues(b);
+    return b64url(b);
+  }
+
+  function phoneLabel() {
+    var ua = navigator.userAgent;
+    return /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : "Phone";
+  }
+
+  function hubCall(hub, body) {
+    var ctl = window.AbortController ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, 25000) : 0;
+    var opts = body
+      ? { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(body) }
+      : { method: "GET" };
+    if (ctl) opts.signal = ctl.signal;
+    var url = body ? hub : hub + "?action=pushKey";
+    return fetch(url, opts).then(function (r) { return r.json(); }).then(function (data) {
+      clearTimeout(timer);
+      return data || {};
+    }, function () {
+      clearTimeout(timer);
+      return { ok: false, error: "Couldn't reach the bank alerts link. Check the link and that you're online." };
+    });
+  }
+
+  function sameServerKey(sub, keyBytes) {
+    try {
+      var k = sub.options && sub.options.applicationServerKey;
+      if (!k) return true;
+      var a = new Uint8Array(k);
+      if (a.length !== keyBytes.length) return false;
+      for (var i = 0; i < a.length; i++) if (a[i] !== keyBytes[i]) return false;
+      return true;
+    } catch (e) { return true; }
+  }
+
+  // Resolves to "" when this phone is on the hub's list, or to a message saying what went wrong.
+  function subscribePush(hub) {
+    if (!SHEET_SYNC_TOKEN) return Promise.resolve("Connect Sync above first. The bank alerts link uses the same sync key.");
+    var prior = loadPush();
+    var phoneId = prior && prior.hub === hub && prior.phoneId ? prior.phoneId : newPhoneId();
+    var publicKey = "";
+    return hubCall(hub).then(function (k) {
+      if (!k.ok || !k.publicKey) throw new Error(k.error || "That link isn't the bank alerts link, or setupPush hasn't been run there yet.");
+      publicKey = k.publicKey;
+      var keyBytes = unb64url(publicKey);
+      return navigator.serviceWorker.ready.then(function (reg) {
+        return reg.pushManager.getSubscription().then(function (sub) {
+          if (sub && !sameServerKey(sub, keyBytes)) return sub.unsubscribe().then(function () { return null; });
+          return sub;
+        }).then(function (sub) {
+          return sub || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes });
+        });
+      });
+    }).then(function (sub) {
+      return hubCall(hub, { action: "pushSubscribe", key: SHEET_SYNC_TOKEN, phoneId: phoneId, endpoint: sub.endpoint, label: phoneLabel() }).then(function (r) {
+        if (!r.ok) throw new Error(r.error || "The bank alerts link did not save this phone.");
+        return savePush({ hub: hub, phoneId: phoneId, publicKey: publicKey, endpoint: sub.endpoint, on: true });
+      });
+    }).then(function () { return ""; }, function (err) {
+      var msg = String((err && err.message) || err || "");
+      if (/permission|denied|not allowed/i.test(msg)) return "Notifications are blocked for Money. Allow them in the phone's settings, then try again.";
+      return msg || "Couldn't turn on notifications.";
+    });
+  }
+
+  function setPushStatus(text) {
+    var el = document.getElementById("push-status");
+    if (el) el.textContent = text;
+  }
+
+  function renderPush() {
+    var p = loadPush();
+    var input = document.getElementById("push-hub");
+    if (!input) return;
+    if (p && !input.value) input.value = p.hub;
+    var on = !!(p && p.on);
+    document.getElementById("push-test").hidden = !on;
+    document.getElementById("push-off").hidden = !on;
+    document.getElementById("push-on").textContent = on ? "Save and reconnect" : "Turn on notifications";
+    var problem = pushUnsupported();
+    if (problem) setPushStatus(problem);
+    else if (on && window.Notification && Notification.permission === "denied") setPushStatus("Notifications are blocked for Money in the phone's settings. Allow them to get alerts again.");
+    else setPushStatus(on ? "On. This phone gets a notification when bank emails add transactions." : "Off on this phone.");
+  }
+
+  function askPermission() {
+    try {
+      if (Notification.permission === "granted") return Promise.resolve("granted");
+      var res = Notification.requestPermission(function () {});
+      return res && typeof res.then === "function" ? res : Promise.resolve(Notification.permission);
+    } catch (e) { return Promise.resolve("denied"); }
+  }
+
+  var pushBusy = false;
+  var pushOnBtn = document.getElementById("push-on");
+  if (pushOnBtn) {
+    renderPush();
+    pushOnBtn.addEventListener("click", function () {
+      if (pushBusy) return;
+      var problem = pushUnsupported();
+      if (problem) { setPushStatus(problem); return; }
+      var hub = String(document.getElementById("push-hub").value || "").trim();
+      if (!SYNC_URL_PATTERN.test(hub)) { setPushStatus("The bank alerts link must start with https://script.google.com/macros/s/ and end with /exec."); return; }
+      if (hub === SHEET_SYNC_URL) { setPushStatus("That's the sync address. Paste the bank alerts link instead (from the Money bank alerts script)."); return; }
+      if (!SHEET_SYNC_TOKEN) { setPushStatus("Connect Sync above first. The bank alerts link uses the same sync key."); return; }
+      // Ask right away, inside the tap. iPhone only shows the question for a tap.
+      var asking = askPermission();
+      pushBusy = true;
+      setPushStatus("Turning on...");
+      asking.then(function (perm) {
+        if (perm !== "granted") return "Notifications are blocked for Money. Allow them in the phone's settings, then try again.";
+        return subscribePush(hub);
+      }).then(function (problem2) {
+        pushBusy = false;
+        renderPush();
+        if (problem2) setPushStatus(problem2);
+        else setPushStatus("On. Tap Send a test notification to check it.");
+      });
+    });
+    document.getElementById("push-test").addEventListener("click", function () {
+      var p = loadPush();
+      if (!p || pushBusy) return;
+      pushBusy = true;
+      setPushStatus("Sending a test...");
+      hubCall(p.hub, { action: "pushTest", phoneId: p.phoneId }).then(function (r) {
+        pushBusy = false;
+        setPushStatus(r.ok ? "Test sent. It should show in a few seconds. If you're in the app, it may only show in the notification list."
+          : (r.error || "The test didn't go through.") + " Tap Save and reconnect, then try again.");
+      });
+    });
+    document.getElementById("push-off").addEventListener("click", function () {
+      var p = loadPush();
+      if (!p || pushBusy) return;
+      pushBusy = true;
+      var done = function () { pushBusy = false; savePush(null).then(renderPush); };
+      hubCall(p.hub, { action: "pushUnsubscribe", phoneId: p.phoneId }).then(function () {
+        if (!("serviceWorker" in navigator)) return;
+        return navigator.serviceWorker.ready.then(function (reg) {
+          return reg.pushManager && reg.pushManager.getSubscription();
+        }).then(function (sub) { return sub && sub.unsubscribe(); });
+      }).then(done, done);
+    });
+  }
+
+  // On each open: if the phone's push address changed or went away, quietly sign it up again.
+  function checkPushSubscription() {
+    var p = loadPush();
+    if (!p || !p.on || pushUnsupported() || Notification.permission !== "granted" || !SHEET_SYNC_TOKEN) return;
+    savePush(p);
+    navigator.serviceWorker.ready.then(function (reg) {
+      return reg.pushManager.getSubscription();
+    }).then(function (sub) {
+      if (!sub || sub.endpoint !== p.endpoint) return subscribePush(p.hub);
+    }).catch(function () {});
+  }
+  setTimeout(checkPushSubscription, 4000);
+
   var lastPullAt = Date.now();
   function refreshFromSheet() {
     lastPullAt = Date.now();

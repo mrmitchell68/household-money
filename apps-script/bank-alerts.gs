@@ -22,6 +22,8 @@
  *   PUSHOVER_USER, PUSHOVER_TOKEN   optional phone alerts through Pushover
  *   PUSH_DETAIL    "false" (default) says only "2 new transactions logged".
  *                  "true" adds amount and store (Pushover then sees those).
+ *   VAPID_PUBLIC, VAPID_PRIVATE, PUSH_PHONES   Money app notifications (made by setupPush)
+ *   PUSH_HUB_URL   on the second person's script: the push hub's /exec link
  *
  * Setup: see apps-script/BANK-ALERTS.md.
  */
@@ -313,10 +315,343 @@ function push_(lines) {
   });
 }
 
+/* ---------------------------------------------------------------------------------
+ * Phone notifications from the Money app itself (Web Push). Optional.
+ *
+ * One script is the "push hub" (Mitch's). It keeps the list of phones that turned on
+ * notifications and sends each one a push when bank emails add transactions.
+ * The other script (Tonya's) sets PUSH_HUB_URL and asks the hub to send.
+ *
+ * The push carries no data. Apple and Google only see "wake up the Money app". The app then
+ * asks this hub for the text ("3 new from bank emails ...") with its own phone code.
+ *
+ * Hub setup: run setupPush once, then Deploy -> New deployment -> Web app,
+ * Execute as: Me, Who has access: Anyone. Each phone pastes that /exec link in
+ * Settings -> Notifications. Details: apps-script/BANK-ALERTS.md, step 7.
+ *
+ * Script Properties used here:
+ *   VAPID_PUBLIC, VAPID_PRIVATE  made by setupPush on the hub. Never share VAPID_PRIVATE.
+ *   PUSH_PHONES                  phones that turned notifications on (kept by the hub)
+ *   PUSH_HUB_URL                 on the other script only: the hub's /exec link
+ * --------------------------------------------------------------------------------- */
+
+var PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^web\.push\.apple\.com$/, /^updates\.push\.services\.mozilla\.com$/,
+  /^[a-z0-9-]+\.notify\.windows\.com$/, /^android\.googleapis\.com$/];
+var PUSH_MAX_PHONES = 10;
+var PUSH_SUBJECT = "https://mrmitchell68.github.io/household-money/";
+var REVIEW_HASH = "#/from-email";
+
+/* ---- P-256 ECDSA (ES256) for the VAPID signature. Apps Script has no built-in ECDSA. ---- */
+var EC_P = BigInt("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
+var EC_N = BigInt("0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+var EC_B = BigInt("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b");
+var EC_G = [BigInt("0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"),
+  BigInt("0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")];
+
+function ecMod_(a, m) { var r = a % m; return r < 0n ? r + m : r; }
+function ecInv_(a, m) {
+  var lo = 1n, hi = 0n, low = ecMod_(a, m), high = m;
+  while (low > 1n) { var q = high / low; var t1 = hi - lo * q, t2 = high - low * q; hi = lo; high = low; lo = t1; low = t2; }
+  return ecMod_(lo, m);
+}
+/* Points in Jacobian form [X, Y, Z]; null is the point at infinity. */
+function ecDouble_(P) {
+  if (!P || P[1] === 0n) return null;
+  var p = EC_P, X = P[0], Y = P[1], Z = P[2];
+  var YY = Y * Y % p, S = 4n * X * YY % p, ZZ = Z * Z % p;
+  var M = 3n * (X - ZZ) * (X + ZZ) % p;
+  var X3 = ecMod_(M * M - 2n * S, p);
+  var Y3 = ecMod_(M * (S - X3) - 8n * YY * YY, p);
+  var Z3 = 2n * Y * Z % p;
+  return [X3, Y3, Z3];
+}
+function ecAdd_(P, Q) {
+  if (!P) return Q; if (!Q) return P;
+  var p = EC_P;
+  var Z1Z1 = P[2] * P[2] % p, Z2Z2 = Q[2] * Q[2] % p;
+  var U1 = P[0] * Z2Z2 % p, U2 = Q[0] * Z1Z1 % p;
+  var S1 = P[1] * Q[2] % p * Z2Z2 % p, S2 = Q[1] * P[2] % p * Z1Z1 % p;
+  if (U1 === U2) return S1 === S2 ? ecDouble_(P) : null;
+  var H = ecMod_(U2 - U1, p), R = ecMod_(S2 - S1, p);
+  var HH = H * H % p, HHH = H * HH % p, V = U1 * HH % p;
+  var X3 = ecMod_(R * R - HHH - 2n * V, p);
+  var Y3 = ecMod_(R * (V - X3) - S1 * HHH, p);
+  var Z3 = P[2] * Q[2] % p * H % p;
+  return [X3, Y3, Z3];
+}
+function ecMul_(k, pt) {
+  var R = null, Q = [pt[0], pt[1], 1n];
+  while (k > 0n) { if (k & 1n) R = ecAdd_(R, Q); Q = ecDouble_(Q); k >>= 1n; }
+  if (!R) return null;
+  var zi = ecInv_(R[2], EC_P), zi2 = zi * zi % EC_P;
+  return [R[0] * zi2 % EC_P, R[1] * zi2 % EC_P * zi % EC_P];
+}
+function ecOnCurve_(pt) {
+  var x = pt[0], y = pt[1];
+  return ecMod_(y * y - (x * x * x - 3n * x + EC_B), EC_P) === 0n;
+}
+
+function bytesToBig_(b) { var h = "0x0"; for (var i = 0; i < b.length; i++) h += ("0" + (b[i] & 255).toString(16)).slice(-2); return BigInt(h); }
+function bigToBytes_(n, len) {
+  var h = n.toString(16); while (h.length < len * 2) h = "0" + h;
+  var out = []; for (var i = 0; i < len; i++) out.push(parseInt(h.substr(i * 2, 2), 16)); return out;
+}
+function signed_(b) { return b.map(function (x) { x &= 255; return x > 127 ? x - 256 : x; }); }
+function unsigned_(b) { return Array.prototype.map.call(b, function (x) { return x & 255; }); }
+function sha256_(bytes) { return unsigned_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, signed_(bytes))); }
+function hmac_(key, bytes) { return unsigned_(Utilities.computeHmacSha256Signature(signed_(bytes), signed_(key))); }
+function utf8_(s) { return unsigned_(Utilities.newBlob(String(s)).getBytes()); }
+function b64u_(bytes) { return Utilities.base64EncodeWebSafe(signed_(bytes)).replace(/=+$/, ""); }
+function unb64u_(s) { return unsigned_(Utilities.base64DecodeWebSafe(String(s).replace(/=+$/, ""))); }
+
+/* RFC 6979 nonce, so no random number is needed to sign. */
+function rfc6979K_(d, h1) {
+  var x = bigToBytes_(d, 32), h = bigToBytes_(ecMod_(bytesToBig_(h1), EC_N), 32);
+  var V = [], K = [], i;
+  for (i = 0; i < 32; i++) { V.push(1); K.push(0); }
+  K = hmac_(K, V.concat([0], x, h)); V = hmac_(K, V);
+  K = hmac_(K, V.concat([1], x, h)); V = hmac_(K, V);
+  while (true) {
+    V = hmac_(K, V);
+    var k = bytesToBig_(V);
+    if (k > 0n && k < EC_N) return k;
+    K = hmac_(K, V.concat([0])); V = hmac_(K, V);
+  }
+}
+
+function es256Sign_(privBytes, msgBytes) {
+  var d = bytesToBig_(privBytes), h1 = sha256_(msgBytes), e = bytesToBig_(h1);
+  var k = rfc6979K_(d, h1);
+  var R = ecMul_(k, EC_G), r = ecMod_(R[0], EC_N);
+  var s = ecMod_(ecInv_(k, EC_N) * (e + r * d), EC_N);
+  if (s > EC_N / 2n) s = EC_N - s;
+  return bigToBytes_(r, 32).concat(bigToBytes_(s, 32));
+}
+
+function es256Verify_(pubBytes, msgBytes, sig) {
+  var Q = [bytesToBig_(pubBytes.slice(1, 33)), bytesToBig_(pubBytes.slice(33, 65))];
+  var r = bytesToBig_(sig.slice(0, 32)), s = bytesToBig_(sig.slice(32, 64)), e = bytesToBig_(sha256_(msgBytes));
+  if (r <= 0n || r >= EC_N || s <= 0n || s >= EC_N || !ecOnCurve_(Q)) return false;
+  var w = ecInv_(s, EC_N);
+  var A = ecMul_(ecMod_(e * w, EC_N), EC_G), B = ecMul_(ecMod_(r * w, EC_N), Q);
+  var Ja = A ? [A[0], A[1], 1n] : null, Jb = B ? [B[0], B[1], 1n] : null;
+  var S = ecAdd_(Ja, Jb);
+  if (!S) return false;
+  var zi = ecInv_(S[2], EC_P);
+  return ecMod_(S[0] * zi * zi % EC_P, EC_N) === r;
+}
+
+function makeVapidKeys_() {
+  var seed = [];
+  for (var i = 0; i < 6; i++) seed = seed.concat(utf8_(Utilities.getUuid()));
+  seed = seed.concat(utf8_(String(Date.now()) + Math.random()));
+  var d = ecMod_(bytesToBig_(sha256_(seed)), EC_N - 1n) + 1n;
+  var Q = ecMul_(d, EC_G);
+  return { priv: b64u_(bigToBytes_(d, 32)), pub: b64u_([4].concat(bigToBytes_(Q[0], 32), bigToBytes_(Q[1], 32))) };
+}
+
+function vapidJwt_(endpoint, priv, nowSec) {
+  var m = /^(https:\/\/[^\/]+)/.exec(endpoint);
+  var head = b64u_(utf8_(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+  var body = b64u_(utf8_(JSON.stringify({ aud: m[1], exp: nowSec + 12 * 3600, sub: PUSH_SUBJECT })));
+  var sig = es256Sign_(unb64u_(priv), utf8_(head + "." + body));
+  return head + "." + body + "." + b64u_(sig);
+}
+
+/* ---- Phones and messages ---- */
+function pushEndpointOk(endpoint) {
+  var m = /^https:\/\/([a-z0-9.-]+)\/[^\s]{8,}$/i.exec(String(endpoint || ""));
+  if (!m || String(endpoint).length > 1000) return false;
+  var host = m[1].toLowerCase();
+  return PUSH_HOSTS.some(function (re) { return re.test(host); });
+}
+function phoneIdOk_(id) { return /^[A-Za-z0-9_-]{22,64}$/.test(String(id || "")); }
+
+function pushPhones_() {
+  try { var list = JSON.parse(setting_("PUSH_PHONES", "[]")); return Array.isArray(list) ? list : []; } catch (e) { return []; }
+}
+function savePushPhones_(list) {
+  PropertiesService.getScriptProperties().setProperty("PUSH_PHONES", JSON.stringify(list.slice(-PUSH_MAX_PHONES)));
+}
+
+/* What the phones show after a run. entries are the ones sent to the app. */
+function pushMessage(entries) {
+  var spent = 0, got = 0, review = 0, n = entries.length;
+  entries.forEach(function (e) {
+    var cents = Math.round(Number(e.amount) * 100) || 0;
+    if (e.kind === "Income") got += cents; else spent += cents;
+    if (e.kind !== "Income" && e.category === REVIEW_CATEGORY) review++;
+  });
+  var money = function (c) { return "$" + (c / 100).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ","); };
+  var parts = [];
+  if (spent) parts.push(money(spent) + " spent");
+  if (got) parts.push(money(got) + " received");
+  if (review) parts.push(review === 1 ? "1 needs a category" : review + " need a category");
+  return {
+    title: n === 1 ? "1 new from bank emails" : n + " new from bank emails",
+    body: (parts.length ? parts.join(" \u00b7 ") + ". " : "") + "Tap to review.",
+    hash: REVIEW_HASH
+  };
+}
+
+function cleanMessage_(m) {
+  m = m || {};
+  var hash = String(m.hash || REVIEW_HASH);
+  return {
+    title: String(m.title || "Money").slice(0, 80),
+    body: String(m.body || "").slice(0, 200),
+    hash: /^#\/[A-Za-z0-9\/?=&%._-]*$/.test(hash) ? hash : REVIEW_HASH,
+    at: Date.now()
+  };
+}
+
+/* Sends a push with no data to each phone. Phones the push service says are gone are removed. */
+function sendPushAll_(message, onlyPhoneId) {
+  var priv = setting_("VAPID_PRIVATE", ""), pub = setting_("VAPID_PUBLIC", "");
+  if (!priv || !pub) throw new Error("Run setupPush first.");
+  var lock = LockService.getScriptLock();
+  var locked = lock.tryLock(20000);
+  try {
+    var phones = pushPhones_(), now = Math.floor(Date.now() / 1000), keep = [], sent = 0;
+    var msg = cleanMessage_(message);
+    if (!onlyPhoneId) PropertiesService.getScriptProperties().setProperty("PUSH_LATEST", JSON.stringify(msg));
+    phones.forEach(function (ph) {
+      if (onlyPhoneId && ph.id !== onlyPhoneId) { keep.push(ph); return; }
+      if (onlyPhoneId) ph.pending = msg;
+      var code = 0;
+      try {
+        var res = UrlFetchApp.fetch(ph.endpoint, {
+          method: "post", muteHttpExceptions: true, followRedirects: false, payload: "",
+          headers: { TTL: "86400", Urgency: "normal", Topic: "money-bank", Authorization: "vapid t=" + vapidJwt_(ph.endpoint, priv, now) + ", k=" + pub }
+        });
+        code = res.getResponseCode();
+      } catch (err) { code = 0; }
+      if (code === 404 || code === 410) return;
+      if (code >= 200 && code < 300) sent++;
+      ph.lastCode = code;
+      keep.push(ph);
+    });
+    if (locked) savePushPhones_(keep);
+    return { sent: sent, phones: keep.length };
+  } finally {
+    if (locked) lock.releaseLock();
+  }
+}
+
+/* Called after a run that sent entries to the app. */
+function notifyPhones_(entries) {
+  if (!entries.length) return;
+  var msg = pushMessage(entries);
+  if (setting_("VAPID_PRIVATE", "")) { sendPushAll_(msg); return; }
+  var hub = setting_("PUSH_HUB_URL", "");
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/.test(hub)) return;
+  UrlFetchApp.fetch(hub, {
+    method: "post", contentType: "text/plain;charset=utf-8", muteHttpExceptions: true, followRedirects: true,
+    payload: JSON.stringify({ action: "pushNotify", key: setting_("SYNC_KEY", ""), title: msg.title, body: msg.body, hash: msg.hash })
+  });
+}
+
+/* Web app: what the phones and the other script call. */
+function handlePush(req) {
+  req = req || {};
+  var key = setting_("SYNC_KEY", "");
+  var keyOk = !!key && typeof req.key === "string" && req.key === key;
+  var phones, i;
+  switch (req.action) {
+    case "pushKey":
+      return setting_("VAPID_PUBLIC", "") ? { ok: true, publicKey: setting_("VAPID_PUBLIC", "") } : { ok: false, error: "Run setupPush in this script first." };
+    case "pushSubscribe": {
+      if (!keyOk) return { ok: false, error: "The sync key does not match." };
+      if (!pushEndpointOk(req.endpoint) || !phoneIdOk_(req.phoneId)) return { ok: false, error: "This phone's push address was not accepted." };
+      var lock = LockService.getScriptLock();
+      if (!lock.tryLock(20000)) return { ok: false, error: "Busy. Try again in a minute." };
+      try {
+        phones = pushPhones_().filter(function (p) { return p.id !== req.phoneId && p.endpoint !== req.endpoint; });
+        phones.push({ id: req.phoneId, endpoint: req.endpoint, label: String(req.label || "").slice(0, 40), added: Date.now() });
+        savePushPhones_(phones);
+      } finally { lock.releaseLock(); }
+      return { ok: true };
+    }
+    case "pushRenew":
+    case "pushUnsubscribe":
+    case "pushLatest":
+    case "pushTest": {
+      if (!phoneIdOk_(req.phoneId)) return { ok: false, error: "Unknown phone." };
+      var known = pushPhones_().some(function (p) { return p.id === req.phoneId; });
+      if (!known) return { ok: false, error: "This phone is not on the list. Turn notifications on again." };
+      if (req.action === "pushTest") {
+        var r = sendPushAll_({ title: "Money notifications work", body: "You'll get one like this when bank emails add transactions.", hash: REVIEW_HASH }, req.phoneId);
+        return { ok: r.sent > 0, error: r.sent ? "" : "The push service did not accept it." };
+      }
+      if (req.action === "pushRenew" && !pushEndpointOk(req.endpoint)) return { ok: false, error: "This phone's push address was not accepted." };
+      var lk = LockService.getScriptLock();
+      if (!lk.tryLock(20000)) return { ok: false, error: "Busy. Try again in a minute." };
+      try {
+        phones = pushPhones_();
+        for (i = 0; i < phones.length && phones[i].id !== req.phoneId; i++) {}
+        if (i === phones.length) return { ok: false, error: "This phone is not on the list. Turn notifications on again." };
+        if (req.action === "pushLatest") {
+          var pending = phones[i].pending, latest = null;
+          try { latest = JSON.parse(setting_("PUSH_LATEST", "null")); } catch (e) {}
+          var show = pending && (!latest || pending.at >= latest.at) ? pending : latest;
+          if (pending) { delete phones[i].pending; savePushPhones_(phones); }
+          return show ? { ok: true, title: show.title, body: show.body, hash: show.hash } : { ok: false };
+        }
+        if (req.action === "pushUnsubscribe") phones.splice(i, 1);
+        else phones[i].endpoint = req.endpoint;
+        savePushPhones_(phones);
+        return { ok: true };
+      } finally { lk.releaseLock(); }
+    }
+    case "pushNotify":
+      if (!keyOk) return { ok: false, error: "The sync key does not match." };
+      return { ok: true, result: sendPushAll_({ title: req.title, body: req.body, hash: req.hash }) };
+  }
+  return { ok: false, error: "Unknown action." };
+}
+
+function jsonOut_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+function doPost(e) {
+  var req = {};
+  try { req = JSON.parse((e && e.postData && e.postData.contents) || "{}"); } catch (err) { return jsonOut_({ ok: false, error: "Bad request." }); }
+  try { return jsonOut_(handlePush(req)); } catch (err) { return jsonOut_({ ok: false, error: String(err.message || err) }); }
+}
+function doGet(e) {
+  var action = e && e.parameter && e.parameter.action;
+  if (action === "pushKey") return jsonOut_(handlePush({ action: "pushKey" }));
+  return jsonOut_({ ok: true, app: "Money bank alerts", push: !!setting_("VAPID_PUBLIC", "") });
+}
+
+/* Run once on the hub script (Mitch's). Safe to run again: it keeps existing keys. */
+function setupPush() {
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty("VAPID_PRIVATE")) {
+    var k = makeVapidKeys_();
+    props.setProperty("VAPID_PRIVATE", k.priv);
+    props.setProperty("VAPID_PUBLIC", k.pub);
+  }
+  var test = utf8_("self-test " + Date.now());
+  var sig = es256Sign_(unb64u_(props.getProperty("VAPID_PRIVATE")), test);
+  if (!es256Verify_(unb64u_(props.getProperty("VAPID_PUBLIC")), test, sig)) throw new Error("Push key self-test failed. Do not deploy; tell Claude.");
+  Logger.log("Push keys are ready and the self-test passed. Next: Deploy -> New deployment -> Web app " +
+    "(Execute as: Me, Who has access: Anyone). Paste the /exec link in the Money app: Settings -> Notifications.");
+}
+
+/* Run by hand to see which phones get notifications. */
+function listPushPhones() {
+  var phones = pushPhones_();
+  Logger.log(phones.length + " phone(s): " + phones.map(function (p) {
+    return (p.label || "phone") + " (" + p.endpoint.split("/")[2] + ", added " + new Date(p.added).toDateString() + ")";
+  }).join("; "));
+}
+
 /* Main job. Run by the 5-minute trigger, or by hand from the editor. */
 function checkBankAlerts() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;
+  var sentEntries = [];
   try {
     var live = setting_("MODE", "preview") === "live";
     var whoByAccount = {};
@@ -352,7 +687,7 @@ function checkBankAlerts() {
       if (r.action === "log") {
         if (!live) result = "preview";
         else {
-          try { send_(e); result = "sent"; pushed.push("$" + e.amount.toFixed(2) + " \u00b7 " + e.note.replace(" (auto)", "")); }
+          try { send_(e); result = "sent"; sentEntries.push(e); pushed.push("$" + e.amount.toFixed(2) + " \u00b7 " + e.note.replace(" (auto)", "")); }
           catch (err) { sheet.appendRow(row.concat(["error", String(err.message || err), e.kind, e.amount, e.category, e.note, id])); return; }
         }
       }
@@ -361,6 +696,10 @@ function checkBankAlerts() {
     if (live) push_(pushed);
   } finally {
     lock.releaseLock();
+  }
+  // After the lock is released, because sending a push takes the same lock.
+  if (sentEntries.length) {
+    try { notifyPhones_(sentEntries); } catch (err) { Logger.log("Phone notification failed: " + (err.message || err)); }
   }
 }
 
@@ -379,5 +718,7 @@ function removeTriggers() {
 
 if (typeof module !== "undefined") {
   module.exports = { parseAlert: parseAlert, senderFor: senderFor, dkimPasses: dkimPasses, htmlToText: htmlToText,
-    findMerchant: findMerchant, findAmountCents: findAmountCents, findLast4: findLast4, guessCategory: guessCategory, SENDERS: SENDERS };
+    findMerchant: findMerchant, findAmountCents: findAmountCents, findLast4: findLast4, guessCategory: guessCategory, SENDERS: SENDERS,
+    pushMessage: pushMessage, pushEndpointOk: pushEndpointOk, handlePush: handlePush, es256Sign_: es256Sign_, es256Verify_: es256Verify_,
+    makeVapidKeys_: makeVapidKeys_, vapidJwt_: vapidJwt_, notifyPhones_: notifyPhones_ };
 }

@@ -60,6 +60,33 @@ Your bank apps already alert you right away. If you also want a "logged in Money
 2. Add `PUSHOVER_USER` and `PUSHOVER_TOKEN` script properties.
 3. By default, the alert only says how many transactions were logged, so Pushover never sees amounts or stores. Set `PUSH_DETAIL` to `true` if you want the amount and store in the alert.
 
+## 7. Notifications from the Money app itself (optional, free)
+
+The Money app can notify both phones when bank emails add transactions, even when the app is closed. The notification says how many came in, what was spent and received, and how many need a category. Tapping it opens **From bank emails**. No extra app is needed, so this replaces Pushover (step 6).
+
+**How it stays private:** Mitch's script keeps the list of phones and sends each one an empty push. Apple and Google only carry "wake up Money". The phone then asks Mitch's script for the text. Adding a phone needs the sync key. The web app only answers these notification requests. It never shows or sends email.
+
+**A. Mitch's script (the hub). Use a computer.**
+
+1. Paste the newest `bank-alerts.gs` into `Code.gs` and click **Save** (see *Updating the script later*).
+2. In the function menu at the top, pick **setupPush** and click **Run**. The log should say *the self-test passed*. If it says it failed, stop and send me a screenshot.
+3. Click **Deploy → New deployment**. Click the gear next to *Select type* and choose **Web app**.
+4. Description: `Money notifications`. **Execute as: Me**. **Who has access: Anyone**. Click **Deploy**. Phones can't reach it with any other access setting.
+5. Copy the **Web app URL** (it ends in `/exec`). This is the **bank alerts link**. It is not the sync address.
+
+**B. Tonya's script.** Paste the newest code, Save, then add a Script Property `PUSH_HUB_URL` with the bank alerts link. Her transactions then notify both phones too. She doesn't run setupPush or deploy anything.
+
+**C. Each phone.**
+
+1. iPhone: open Money from its **Home Screen icon**, not Safari. It needs iOS 16.4 or later. Android: open Money in Chrome or from its icon.
+2. Make sure **Settings → Sync** is connected.
+3. **Settings → Notifications**: paste the bank alerts link and tap **Turn on notifications**. Tap **Allow** when asked.
+4. Tap **Send a test notification**. It should show within a few seconds.
+
+**Later updates to Mitch's script:** after pasting new code, also click **Deploy → Manage deployments**, the pencil, **Version: New version**, **Deploy**. The link stays the same. Without this, the web app keeps running the old code.
+
+To see which phones are on the list, run **listPushPhones**. A phone that is reset or removes Money drops off the list by itself. To stop on one phone, tap **Turn off on this phone**.
+
 ## Turn it off
 
 Run `removeTriggers` in the editor, or delete the project. To also take away Gmail access: myaccount.google.com → Security → Third-party connections → *Money bank alerts* → Remove access.

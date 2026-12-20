@@ -90,5 +90,5 @@ assert(html.includes('href="#/trips"'));
 assert(html.includes("function loadTrips"));
 assert(!/entrySyncPayload[\s\S]{0,400}tripOverride/.test(html), "sync payload must not send tripOverride");
 const sw = fs.readFileSync(__dirname + "/../sw.js", "utf8");
-assert(sw.includes('VERSION = "hm-v1.15.0"') && html.includes('APP_VERSION = "hm-v1.15.0"'));
+assert(sw.includes('VERSION = "hm-v1.16.0"') && html.includes('APP_VERSION = "hm-v1.16.0"'));
 console.log("trip tests: OK");
