@@ -1,5 +1,5 @@
 /* Household Money service worker.
-   cache-bust: hm-v1.17.0
+   cache-bust: hm-v1.18.0
    A service worker cannot network-first its own script. Bump VERSION to refresh the shell.
    The page posts "skipWaiting" so an update takes control. This file is not put in the cache.
    Bill reminders are checked while the page is open (on load and on a timer).
@@ -7,7 +7,7 @@
    The worker then asks the hub for the text with this phone's own code, which the page keeps
    in the "hm-push" cache. It never has the sync key. A push always shows a notification,
    because phones turn off push for apps that get one without showing anything. */
-const VERSION = "hm-v1.17.0";
+const VERSION = "hm-v1.18.0";
 const SHELL_CACHE = VERSION + "-shell";
 const SHELL = [
   "./",

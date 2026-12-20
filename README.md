@@ -53,6 +53,10 @@ Home → **Import bank screenshots**. Pick whose account it is, then choose scre
 
 **How you know something came in:** entries from bank emails show a blue **🏦 New from bank email** tag, and Home shows a **"N new from bank emails"** banner with the amount spent and received and how many need a category. Tap it to open **From bank emails**, where you can **Edit** (fix the category; saving counts as reviewed), **Delete** (wrong, or you already entered it), or tap **Looks right**. **Mark all as reviewed** does every new one at once. Reviewing is kept on each phone, so Mitch and Tonya each see their own banner. The script's **Bank alerts log** sheet also shows **sent** for each one it added.
 
+## Edits reach both phones
+
+Editing an entry on one phone shows up on the other phone the next time it syncs. The edited entry is saved with a new id, and the old row is removed from the sheet, so it works with the sheet script as it is.
+
 ## Phone notifications (optional)
 
 Settings → **Notifications** turns on notifications for new transactions from bank emails, even when Money is closed. They come from the bank alerts script, so set that up first. Steps: [apps-script/BANK-ALERTS.md, step 7](apps-script/BANK-ALERTS.md#7-notifications-from-the-money-app-itself-optional-free). iPhone needs iOS 16.4 or later, with Money opened from the Home Screen icon.

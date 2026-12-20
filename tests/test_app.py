@@ -39,7 +39,7 @@ def main():
     assert "the sheet stores the receipt file name" in html
     assert "sent when you open the app online again" in html
     assert "this phone remembers which category you used for that store" in html
-    assert "hm-v1.17.0" in (ROOT / "sw.js").read_text()
+    assert "hm-v1.18.0" in (ROOT / "sw.js").read_text()
     assert "Copy sent to Receipts" in html
     assert "Saved on this phone. Receipt copy will retry." in html
     assert "Take photo" in html and "Choose photo" in html
@@ -613,13 +613,16 @@ def main():
         }""")
         edited = page.evaluate("""(before) => {
           const entries = JSON.parse(localStorage.getItem('householdMoney.entries.v1'));
-          const hits = entries.filter(e => e.id === before.id);
+          // hm-v1.18.0: a saved edit gets a new id so the other phone picks it up.
+          const hits = entries.filter(e => e.note === 'edited mortgage');
+          const oldId = entries.some(e => e.id === before.id);
           const reminders = JSON.parse(localStorage.getItem('hm.reminders.v1') || '[]');
           const rem = reminders.find(r => r.id === before.remId);
           return {
             count: entries.length,
             hits: hits.length,
             entry: hits[0] || null,
+            oldId: oldId,
             oldNote: entries.some(e => e.note === 'october mortgage'),
             rem: rem ? { cents: rem.amountCents, day: rem.dayOfMonth, cat: rem.category, note: rem.note } : null
           };
@@ -628,7 +631,7 @@ def main():
         assert edit_posts == []
         assert edited["count"] == before_edit["count"]
         assert edited["hits"] == 1
-        assert edited["entry"]["id"] == before_edit["id"]
+        assert edited["entry"]["id"] != before_edit["id"] and edited["oldId"] is False
         assert edited["entry"]["type"] == "spending"
         assert edited["entry"]["amountCents"] == 4450
         assert edited["entry"]["category"] == "Utilities"
@@ -653,11 +656,11 @@ def main():
         page.locator("#income-save").click()
         page.wait_for_function("""(id) => {
           const entries = JSON.parse(localStorage.getItem('householdMoney.entries.v1'));
-          const hit = entries.find(e => e.id === id);
-          return hit && hit.who === 'Tonya' && hit.amountCents === 15000 && hit.note === 'edited paycheck' && hit.synced === false;
+          const hit = entries.find(e => e.note === 'edited paycheck');
+          return hit && hit.id !== id && hit.who === 'Tonya' && hit.amountCents === 15000 && hit.synced === false;
         }""", arg=before_edit["incomeId"])
-        income_count = page.evaluate("""(id) => JSON.parse(localStorage.getItem('householdMoney.entries.v1')).filter(e => e.id === id).length""", before_edit["incomeId"])
-        assert income_count == 1
+        income_count = page.evaluate("""(id) => JSON.parse(localStorage.getItem('householdMoney.entries.v1')).filter(e => e.id === id || e.note === 'edited paycheck').length""", before_edit["incomeId"])
+        assert income_count == 1, "edited paycheck has a new id and the old one is gone"
 
         page.locator("#go-savings").click()
         page.wait_for_selector("#savings-form")
