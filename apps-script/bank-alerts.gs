@@ -116,7 +116,7 @@ function findAmountCents(text) {
   // "Deposit amount:" / "Amount" label first, even when the dollar figure is on the next line;
   // never a balance ("Available balance: $422.44").
   var labeled = text.match(/\b(?:Deposit |Transaction |Purchase )?Amount\b[^$\d]{0,20}\$\s?([\d,]+\.\d{2})/i);
-  var m = labeled || text.match(/\$\s?([\d,]+\.\d{2})/);
+  var m = labeled || text.match(/\$\s?([\d,]+\.\d{2})/) || text.match(/\b(?:charge|purchase|payment|withdrawal|debit|deposit|transaction|amount)\s+(?:of|for)\s+([\d,]+\.\d{2})\b/i);
   if (!m) return 0;
   return Math.round(parseFloat(m[1].replace(/,/g, "")) * 100);
 }
@@ -131,7 +131,7 @@ function cleanMerchant(s) {
 function findMerchant(subject, text) {
   var patterns = [
     [text, /\bMerchant(?: detail| name| description)?\s*:?\s*\n?\s*([^\n]+?)(?=\s+(?:Amount|Date|Time|Card|Account|Transaction|Location)\b|\n|$)/i],
-    [subject, /\btransaction with\s+(.+)$/i],
+    [subject, /\btransaction with\s+(.+)$/i], [text, /\bcharge of\s+\$?[\d,]+\.\d{2}\s+at\s+(.+?)(?=\s+on\s+\d|\s+has been|[,\n]|$)/i],
     [text, /\bat\s+([A-Za-z0-9][^,\n]{1,40}?),\s+a\s+(?:pending|purchase|charge)/i],
     [text, /\b(?:made|charged|used|purchase|transaction)\b(?:[^.\n]|\.\d){0,40}?\bat\s+([A-Za-z0-9][^,.\n]{1,40}?)(?=\s+(?:on|for|was|has|with|using)\b|[,.\n]|$)/i],
     [subject, /\bat\s+([A-Za-z0-9][^,.]{1,40}?)$/i],
@@ -233,12 +233,12 @@ function seenIds_(sheet, live) {
   if (last < 2) return out;
   var rows = sheet.getRange(2, 11, last - 1, 1).getValues();
   var results = sheet.getRange(2, 5, last - 1, 1).getValues();
-  var errors = {};
+  var errors = {}, noAmount = {}, whys = sheet.getRange(2, 6, last - 1, 1).getValues();
   for (var i = 0; i < rows.length; i++) {
     // In preview, everything already in the log is done. Once live, "preview" rows
     // are looked at one more time so they get sent; "error" rows are retried.
     var result = results[i][0];
-    if (!rows[i][0]) continue;
+    if (!rows[i][0]) continue; if (result === "skip" && /^no dollar amount/.test(whys[i][0])) { /* read once more, so a reader fix can pick it up */ noAmount[rows[i][0]] = (noAmount[rows[i][0]] || 0) + 1; if (noAmount[rows[i][0]] >= 2) out[rows[i][0]] = true; continue; }
     if (result === "error") {   // retried up to 3 times, then left for you to check
       errors[rows[i][0]] = (errors[rows[i][0]] || 0) + 1;
       if (errors[rows[i][0]] >= 3) out[rows[i][0]] = true;
