@@ -96,4 +96,13 @@ assert.equal(run("Wells Fargo", "Transfer deposit posted", "You transferred $100
 assert.equal(run("Wells Fargo", "Your account update is here", "Everyday Checking ...4557 Available balance $620.95 Card purchase").action, "skip");
 assert.equal(run("Wells Fargo", "Balance alert", "Your available balance is $25.00 on account ...4557").action, "skip");
 
+// SECU's real alert (Dec 19): no dollar sign on the amount.
+r = run("SECU", "Debit Card Transaction Alert", "Debit Card 9401 A charge of 35.49 at FIREHOUSE SUBS 10306 EC on 12/19 08:06 PM ET has been approved.");
+assert.equal(r.action, "log"); assert.equal(r.entry.kind, "Spending"); assert.equal(r.entry.amount, 35.49);
+assert.match(r.entry.note, /^FIREHOUSE SUBS 10306 EC · SECU 9401/);
+r = run("SECU", "Deposit Alert", "A deposit of 1,250.00 was posted to your account ending in 9012.");
+assert.equal(r.action, "log"); assert.equal(r.entry.kind, "Income"); assert.equal(r.entry.amount, 1250);
+// Still no amount at all: still skipped.
+assert.equal(run("SECU", "Debit Card Transaction Alert", "Your card was used.").action, "skip");
+
 console.log("bank alert tests: OK");
