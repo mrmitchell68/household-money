@@ -41,7 +41,10 @@ def main():
                 gets.append(req.url)
                 return route.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "publicKey": PUB}))
             if req.url == HUB and req.method == "POST":
-                posts.append(json.loads(req.post_data))
+                body = json.loads(req.post_data)
+                if body.get("action") == "reviewedSync":   # hm-v1.17.0 shared review; tested in test_shared_review.py
+                    return route.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "reviewed": {}}))
+                posts.append(body)
                 return route.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True}))
             other.append(req.url)
             return route.abort()

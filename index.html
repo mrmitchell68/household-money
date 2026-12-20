@@ -776,7 +776,7 @@
     <div id="view-autos" hidden>
       <a class="back" href="#/">Back</a>
       <h2>From bank emails</h2>
-      <p class="sub">These were added by the bank-email reader. Their note ends in “(auto)”. Check each one: tap <b>Edit</b> to fix the category or amount, <b>Delete</b> if it’s wrong or already entered, or <b>Looks right</b>. Reviewing is kept on this phone, so each of you reviews on your own phone.</p>
+      <p class="sub">These were added by the bank-email reader. Their note ends in “(auto)”. Check each one: tap <b>Edit</b> to fix the category or amount, <b>Delete</b> if it’s wrong or already entered, or <b>Looks right</b>. When one of you reviews it, it’s marked reviewed on both phones (this uses the bank alerts link from Settings → Notifications).</p>
       <div id="autos-new"></div>
       <button class="btn btn-primary btn-block" id="autos-all-ok" type="button" hidden>Mark all as reviewed</button>
       <h3 style="margin-top:18px">Reviewed in the last 30 days</h3>
@@ -856,7 +856,7 @@
   // The sync address and key are private. They are typed into Settings on each phone
   // and kept only on that phone. They are never written into this file, because the
   // repo and the GitHub Pages site can be read by anyone.
-  var APP_VERSION = "hm-v1.16.0";
+  var APP_VERSION = "hm-v1.17.0";
   var KEY_SYNC_URL = "hm.sync.url";
   var KEY_SYNC_TOKEN = "hm.sync.token";
   var SYNC_URL_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
@@ -4206,7 +4206,7 @@
     if (name === "reminders") openReminders();
     if (name === "approve") openApprove();
     if (name === "bank") openBankImport();
-    if (name === "autos") renderAutos();
+    if (name === "autos") { renderAutos(); syncReviewed(); }
     if (focusHeading) {
       var head = document.querySelector("#view-" + name + " h1, #view-" + name + " h2");
       if (head) {
@@ -5316,7 +5316,9 @@
 
   /* ---------- hm-v1.15.0: entries added from bank emails ----------
      The Apps Script bank-alert reader sends entries with id "bank-<Gmail id>" and a note ending "(auto)".
-     Which ones have been looked at is kept on this phone (hm.autoReviewed.v1: { id: ISO time reviewed }). */
+     Which ones have been looked at is kept on this phone (hm.autoReviewed.v1: { id: ISO time reviewed }).
+     hm-v1.17.0: it is also shared through the bank alerts link (reviewedSync), so "Looks right"
+     on one phone clears it on the other. Ids still to send wait in hm.autoReviewedOut.v1. */
   var KEY_AUTO_REVIEWED = "hm.autoReviewed.v1";
   var autoReviewed = loadAutoReviewed();
   function loadAutoReviewed() {
@@ -5324,8 +5326,11 @@
     catch (err) { return {}; }
   }
   function saveAutoReviewed() {
-    var keep = {};   // forget ids whose entries are gone, so the list can't grow forever
+    // Forget ids whose entries are gone, so the list can't grow forever. Keep recent ones anyway:
+    // the other phone's review can arrive before the entry itself does.
+    var keep = {}, recent = new Date(Date.now() - 60 * 86400000).toISOString();
     entries.forEach(function (e) { if (e && autoReviewed[e.id]) keep[e.id] = autoReviewed[e.id]; });
+    Object.keys(autoReviewed).forEach(function (id) { if (String(autoReviewed[id]) >= recent) keep[id] = autoReviewed[id]; });
     autoReviewed = keep;
     try { localStorage.setItem(KEY_AUTO_REVIEWED, JSON.stringify(keep)); } catch (err) {}
   }
@@ -5351,6 +5356,64 @@
     var at = new Date().toISOString();
     ids.forEach(function (id) { autoReviewed[id] = at; });
     saveAutoReviewed();
+    var out = loadReviewOut();
+    ids.forEach(function (id) { if (out.indexOf(id) === -1) out.push(id); });
+    saveReviewOut(out);
+    syncReviewed();
+  }
+
+  var KEY_AUTO_REVIEW_OUT = "hm.autoReviewedOut.v1";
+  function loadReviewOut() {
+    try { var a = JSON.parse(localStorage.getItem(KEY_AUTO_REVIEW_OUT) || "[]"); return Array.isArray(a) ? a.filter(function (x) { return typeof x === "string"; }) : []; }
+    catch (err) { return []; }
+  }
+  function saveReviewOut(list) {
+    try { localStorage.setItem(KEY_AUTO_REVIEW_OUT, JSON.stringify(list.slice(-300))); } catch (err) {}
+  }
+  // Merge the shared list into this phone's. Never un-reviews anything.
+  function mergeRemoteReviewed(remote) {
+    if (!remote || typeof remote !== "object") return false;
+    var changed = false;
+    Object.keys(remote).forEach(function (id) {
+      var sec = Number(remote[id]);
+      if (autoReviewed[id] || !isFinite(sec) || sec <= 0) return;
+      autoReviewed[id] = new Date(sec * 1000).toISOString();
+      changed = true;
+    });
+    if (changed) saveAutoReviewed();
+    return changed;
+  }
+  var reviewSyncBusy = false, reviewSyncAgain = false;
+  function syncReviewed() {
+    var p = typeof loadPush === "function" ? loadPush() : null;
+    if (!p || !p.phoneId || !p.hub) return Promise.resolve(false);
+    if (reviewSyncBusy) { reviewSyncAgain = true; return Promise.resolve(false); }
+    reviewSyncBusy = true;
+    var sending = loadReviewOut();
+    return hubCall(p.hub, { action: "reviewedSync", phoneId: p.phoneId, ids: sending }).then(function (data) {
+      if (!data || !data.ok || !data.reviewed) return false;
+      if (sending.length) saveReviewOut(loadReviewOut().filter(function (id) { return sending.indexOf(id) === -1; }));
+      if (mergeRemoteReviewed(data.reviewed)) {
+        renderAutoBanner();
+        var v = document.getElementById("view-autos");
+        if (v && !v.hidden) renderAutos();
+      }
+      return true;
+    }).catch(function () { return false; }).then(function (r) {
+      reviewSyncBusy = false;
+      clearStaleBankNotifications();
+      if (reviewSyncAgain) { reviewSyncAgain = false; syncReviewed(); }
+      return r;
+    });
+  }
+  // A "new from bank emails" notification that has been reviewed (here or on the other phone) is cleared.
+  function clearStaleBankNotifications() {
+    if (bankEmailSummary(entries, autoReviewed).fresh.length) return;
+    if (!("serviceWorker" in navigator) || !navigator.serviceWorker.getRegistration) return;
+    navigator.serviceWorker.getRegistration().then(function (reg) {
+      if (!reg || !reg.getNotifications) return;
+      return reg.getNotifications({ tag: "hm-bank" }).then(function (list) { list.forEach(function (n) { n.close(); }); });
+    }).catch(function () {});
   }
   function renderAutoBanner() {
     var box = document.getElementById("auto-banner");
@@ -6397,12 +6460,14 @@
     }).catch(function () {});
   }
   setTimeout(checkPushSubscription, 4000);
+  setTimeout(syncReviewed, 1500);
 
   var lastPullAt = Date.now();
   function refreshFromSheet() {
     lastPullAt = Date.now();
     flushSyncQueue();
     pullSheet();
+    syncReviewed();
   }
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "visible") {

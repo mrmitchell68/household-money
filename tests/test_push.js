@@ -153,4 +153,30 @@ props.PUSH_HUB_URL = "https://evil.com/exec";
 B.notifyPhones_([{ kind: "Spending", amount: 1, category: "x" }]);
 assert.equal(fetched.length, 0, "nothing sent with no entries or a bad hub link");
 
+// hm-v1.17.0: shared "Looks right". Either phone on the list can send and read it.
+for (let n = 0; n < 6; n++) delete props["REVIEWED_" + n];
+B.handlePush({ action: "pushSubscribe", key: props.SYNC_KEY, phoneId: phone, endpoint: ep });
+B.handlePush({ action: "pushSubscribe", key: props.SYNC_KEY, phoneId: phone2, endpoint: "https://web.push.apple.com/tonya-phone-abc" });
+assert.equal(B.handlePush({ action: "reviewedSync", phoneId: "Unknownphone12345678901", ids: ["bank-1"] }).ok, false, "unknown phone refused");
+let rv = B.handlePush({ action: "reviewedSync", phoneId: phone, ids: ["bank-aaa", "bank-bbb", "bad id!", 7] });
+assert.equal(rv.ok, true);
+assert.deepEqual(Object.keys(rv.reviewed).sort(), ["bank-aaa", "bank-bbb"], "bad ids dropped");
+const firstAt = rv.reviewed["bank-aaa"];
+rv = B.handlePush({ action: "reviewedSync", phoneId: phone2, ids: [] });
+assert.deepEqual(Object.keys(rv.reviewed).sort(), ["bank-aaa", "bank-bbb"], "other phone sees them");
+rv = B.handlePush({ action: "reviewedSync", phoneId: phone2, ids: ["bank-aaa", "bank-ccc"] });
+assert.equal(rv.reviewed["bank-aaa"], firstAt, "first review time kept");
+assert.ok(rv.reviewed["bank-ccc"]);
+assert.equal(B.handlePush({ action: "reviewedSync", key: props.SYNC_KEY }).ok, true, "sync key also works");
+// Old ones (over 60 days) drop off, and it stays under the property size limit.
+const stored = JSON.parse(props.REVIEWED_0); stored["bank-old"] = 1000; props.REVIEWED_0 = JSON.stringify(stored);
+for (let batch = 0; batch < 5; batch++) {
+  const many = []; for (let i = 0; i < 300; i++) many.push("bank-" + String(batch * 300 + i).padStart(16, "0"));
+  rv = B.handlePush({ action: "reviewedSync", phoneId: phone, ids: many });
+}
+assert.ok(!rv.reviewed["bank-old"], "60-day limit");
+for (let n = 0; n < 6; n++) assert.ok(props["REVIEWED_" + n].length <= 8500, "each part fits in one Script Property");
+assert.ok(Object.keys(rv.reviewed).length > 1300, "room for about 1,400: " + Object.keys(rv.reviewed).length);
+assert.ok(rv.reviewed["bank-0000000000001200"] && rv.reviewed["bank-0000000000001499"] && props.REVIEWED_5.length > 100, "spread across parts and read back");
+
 console.log("push tests passed");

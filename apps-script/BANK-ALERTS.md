@@ -85,6 +85,8 @@ The Money app can notify both phones when bank emails add transactions, even whe
 
 **Later updates to Mitch's script:** after pasting new code, also click **Deploy → Manage deployments**, the pencil, **Version: New version**, **Deploy**. The link stays the same. Without this, the web app keeps running the old code.
 
+**Reviewing counts on both phones.** When either phone taps **Looks right** or **Mark all as reviewed**, Mitch's script keeps that list and the other phone clears it the next time Money opens (and any old notification for it goes away). This needs notifications turned on on both phones. A phone that is offline sends its reviews when it's back online.
+
 To see which phones are on the list, run **listPushPhones**. A phone that is reset or removes Money drops off the list by itself. To stop on one phone, tap **Turn off on this phone**.
 
 ## Turn it off
