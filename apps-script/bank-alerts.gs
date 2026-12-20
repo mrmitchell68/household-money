@@ -608,8 +608,58 @@ function handlePush(req) {
     case "pushNotify":
       if (!keyOk) return { ok: false, error: "The sync key does not match." };
       return { ok: true, result: sendPushAll_({ title: req.title, body: req.body, hash: req.hash }) };
+    case "reviewedSync": {
+      // Shared "Looks right" list, so reviewing on one phone counts on both.
+      // A phone on the notifications list (or anyone with the sync key) sends the ids it just
+      // reviewed and gets back every id either phone has reviewed.
+      var allowed = keyOk || (phoneIdOk_(req.phoneId) && pushPhones_().some(function (p) { return p.id === req.phoneId; }));
+      if (!allowed) return { ok: false, error: "This phone is not on the list. Turn notifications on again." };
+      var ids = (Array.isArray(req.ids) ? req.ids : []).filter(reviewedIdOk_).slice(0, 300);
+      if (!ids.length) return { ok: true, reviewed: loadReviewed_() };
+      var lr = LockService.getScriptLock();
+      if (!lr.tryLock(20000)) return { ok: false, error: "Busy. Try again in a minute." };
+      try {
+        var map = loadReviewed_(), now = Math.floor(Date.now() / 1000);
+        ids.forEach(function (id) { if (!map[id]) map[id] = now; });
+        map = saveReviewed_(map, now);
+        return { ok: true, reviewed: map };
+      } finally { lr.releaseLock(); }
+    }
   }
   return { ok: false, error: "Unknown action." };
+}
+
+/* Reviewed bank-email entries: { "bank-<id>": unix seconds }, in Script Properties REVIEWED_0..5.
+   One property holds 9 KB, so the list is split across up to 6 of them (about 1,400 entries).
+   Kept 60 days. Phones keep their own copy too, so dropping an old id here never un-reviews anything. */
+var REVIEWED_DAYS = 60, REVIEWED_PARTS = 6, REVIEWED_PART_CHARS = 8500;
+function reviewedIdOk_(id) { return typeof id === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(id); }
+function loadReviewed_() {
+  var out = {};
+  for (var n = 0; n < REVIEWED_PARTS; n++) {
+    var part = {};
+    try { part = JSON.parse(setting_("REVIEWED_" + n, "{}")) || {}; } catch (e) { part = {}; }
+    Object.keys(part).forEach(function (id) { if (reviewedIdOk_(id) && typeof part[id] === "number") out[id] = part[id]; });
+  }
+  return out;
+}
+function saveReviewed_(map, nowSec) {
+  var cutoff = nowSec - REVIEWED_DAYS * 86400;
+  var order = {};
+  Object.keys(map).forEach(function (id, i) { order[id] = i; });
+  // Newest first (ties: the ones just added), so the oldest drop if it's full.
+  var ids = Object.keys(map).filter(function (id) { return map[id] >= cutoff; })
+    .sort(function (a, b) { return (map[b] - map[a]) || (order[b] - order[a]); });
+  var keep = {}, parts = [], cur = {}, len = 2;
+  ids.forEach(function (id) {
+    var add = JSON.stringify(id).length + String(map[id]).length + 2;
+    if (len + add > REVIEWED_PART_CHARS) { parts.push(cur); cur = {}; len = 2; }
+    if (parts.length >= REVIEWED_PARTS) return;
+    cur[id] = map[id]; keep[id] = map[id]; len += add;
+  });
+  if (parts.length < REVIEWED_PARTS) parts.push(cur);
+  for (var n = 0; n < REVIEWED_PARTS; n++) props_().setProperty("REVIEWED_" + n, JSON.stringify(parts[n] || {}));
+  return keep;
 }
 
 function jsonOut_(obj) {

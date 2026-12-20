@@ -25,8 +25,8 @@ def text(page, sel):
 def main():
     html = (ROOT / "index.html").read_text()
     sw = (ROOT / "sw.js").read_text()
-    assert "hm-v1.16.0" in sw
-    assert 'VERSION = "hm-v1.16.0"' in sw
+    assert "hm-v1.17.0" in sw
+    assert 'VERSION = "hm-v1.17.0"' in sw
     assert "Save / Print PDF" in html
     assert 'href="#/report"' in html
     assert "@media print" in html
