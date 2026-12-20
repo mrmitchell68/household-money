@@ -856,7 +856,7 @@
   // The sync address and key are private. They are typed into Settings on each phone
   // and kept only on that phone. They are never written into this file, because the
   // repo and the GitHub Pages site can be read by anyone.
-  var APP_VERSION = "hm-v1.17.0";
+  var APP_VERSION = "hm-v1.18.0";
   var KEY_SYNC_URL = "hm.sync.url";
   var KEY_SYNC_TOKEN = "hm.sync.token";
   var SYNC_URL_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
@@ -3554,6 +3554,42 @@
     }
   }
 
+  /* hm-v1.18.0: edits reach the other phone.
+     The other phone only picks up entries whose id it hasn't seen, so a saved edit gets a new id:
+     the old row is deleted from the sheet and the edited one is added. The other phone then
+     drops the old entry and adds the edited one, using the sync that already exists. */
+  function editedEntryId(oldId) {
+    return /^bank-/.test(String(oldId || "")) ? "bank-e" + newId() : newId();
+  }
+  function afterEntryReid(oldId, nextId, photoAlreadyMoved) {
+    if (!oldId || !nextId || oldId === nextId) return;
+    // A waiting copy of the old version must not reach the sheet after the delete.
+    saveSyncQueue(loadSyncQueue().filter(function (p) { return !(isEntrySave(p) && String(p.id) === String(oldId)); }));
+    try {
+      var sent = loadSentAt();
+      if (sent[oldId]) { delete sent[oldId]; localStorage.setItem(KEY_SENT_AT, JSON.stringify(sent)); }
+    } catch (err) {}
+    try {
+      var store = loadJsonKey(KEY_SCAN_TOKENS, {});
+      if (store && typeof store === "object" && store[oldId]) {
+        store[nextId] = store[oldId]; delete store[oldId];
+        localStorage.setItem(KEY_SCAN_TOKENS, JSON.stringify(store));
+      }
+    } catch (err) {}
+    if (autoReviewed[oldId]) markAutoReviewed([nextId]);
+    if (!photoAlreadyMoved) {
+      idbGet(oldId).then(function (rec) {
+        if (!rec) return;
+        return idbGet(nextId).then(function (have) {
+          return have ? null : idbPut(nextId, rec);
+        }).then(function () { return idbDelete(oldId); });
+      }).catch(function () {});
+    } else {
+      idbDelete(oldId).catch(function () {});
+    }
+    syncDelete(oldId);
+  }
+
   function deleteEntry(id) {
     var e = null;
     entries.forEach(function (item) { if (item.id === id) e = item; });
@@ -4256,7 +4292,8 @@
     saving = true;
     try {
       if (existing) {
-        var prev = { date: existing.date, who: existing.who, amountCents: existing.amountCents, note: existing.note, synced: existing.synced };
+        var prev = { id: existing.id, date: existing.date, who: existing.who, amountCents: existing.amountCents, note: existing.note, synced: existing.synced };
+        existing.id = editedEntryId(existing.id);
         existing.date = date;
         existing.who = who.value;
         existing.amountCents = cents;
@@ -4265,6 +4302,7 @@
         try {
           saveEntries(entries);
         } catch (errSave) {
+          existing.id = prev.id;
           existing.date = prev.date;
           existing.who = prev.who;
           existing.amountCents = prev.amountCents;
@@ -4273,6 +4311,7 @@
           throw errSave;
         }
         syncEntry(existing);
+        afterEntryReid(prev.id, existing.id, false);
       } else {
         var entry = {
           id: newId(),
@@ -4322,7 +4361,8 @@
     saving = true;
     try {
       if (existing) {
-        var prev = { date: existing.date, who: existing.who, amountCents: existing.amountCents, note: existing.note, synced: existing.synced };
+        var prev = { id: existing.id, date: existing.date, who: existing.who, amountCents: existing.amountCents, note: existing.note, synced: existing.synced };
+        existing.id = editedEntryId(existing.id);
         existing.date = date;
         existing.who = who.value;
         existing.amountCents = signed;
@@ -4332,6 +4372,7 @@
         try {
           saveEntries(entries);
         } catch (errSave) {
+          existing.id = prev.id;
           existing.date = prev.date;
           existing.who = prev.who;
           existing.amountCents = prev.amountCents;
@@ -4340,6 +4381,7 @@
           throw errSave;
         }
         syncEntry(existing);
+        afterEntryReid(prev.id, existing.id, false);
       } else {
         var entry = {
           id: newId(),
@@ -4400,7 +4442,8 @@
     saving = true;
     var btn = document.getElementById("spend-save");
     btn.disabled = true;
-    var id = existing ? existing.id : newId();
+    var oldEditId = existing ? existing.id : "";
+    var id = existing ? editedEntryId(existing.id) : newId();
     var photo = spendPhoto;
     var ready = Promise.resolve();
     if (photo && photo.jpeg) {
@@ -4413,6 +4456,7 @@
     ready.then(function () {
       var done = Promise.resolve();
       if (photo && photo.blob) done = idbPut(id, { blob: photo.blob, name: photo.name });
+      else if (oldEditId) done = idbGet(oldEditId).then(function (rec) { return rec ? idbPut(id, rec) : null; }).catch(function () {});   // keep the receipt photo with the edited entry
       return done.then(function () {
         var keptName = existing ? (existing.receiptName || "") : "";
         var keptPhoto = existing ? !!existing.hasPhoto : false;
@@ -4420,6 +4464,7 @@
         var receiptName = photo && photo.blob ? photo.name : keptName;
         var entry = existing;
         if (entry) {
+          entry.id = id;
           entry.date = date;
           entry.category = picked.value;
           entry.amountCents = cents;
@@ -4451,6 +4496,7 @@
           if (photo.guess && photo.guess !== picked.value) rememberCategoryFix(photo.scanTokens, photo.guess, picked.value);
         }
         syncEntry(entry);
+        if (oldEditId) afterEntryReid(oldEditId, id, true);
         if (remindOn) {
           saveSpendReminder({
             category: picked.value,

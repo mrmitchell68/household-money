@@ -64,8 +64,10 @@ def main():
         page.locator("#view-spend button[type=submit]").first.click()
         page.wait_for_selector("#view-home:not([hidden])")
         assert banner.is_hidden(), "banner goes away when nothing new is left"
-        saved = page.evaluate("() => JSON.parse(localStorage.getItem('householdMoney.entries.v1')).find(e => e.id === 'bank-1a28aaa')")
-        assert saved["category"] == "Groceries" and saved["amountCents"] == 4312, saved
+        # hm-v1.18.0: the edited entry gets a new id (still "bank-") so the other phone picks up the edit
+        saved = page.evaluate("() => JSON.parse(localStorage.getItem('householdMoney.entries.v1')).find(e => e.amountCents === 4312)")
+        assert saved["category"] == "Groceries" and saved["id"].startswith("bank-") and saved["id"] != "bank-1a28aaa", saved
+        assert page.evaluate("(id) => !!JSON.parse(localStorage.getItem('hm.autoReviewed.v1') || '{}')[id]", saved["id"])
         assert page.locator("#recent .auto-tag.new").count() == 0
         assert page.locator("#recent .auto-tag").count() == 2, "still marked as from a bank email"
 
