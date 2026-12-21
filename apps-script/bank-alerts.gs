@@ -51,8 +51,11 @@ var SKIP_PATTERNS = [
   /\baccount update\b/i, /\bdaily (?:balance|summary)\b/i, /\bcontact information\b/i
 ];
 /* Ads and newsletters from the same banks. Their sender names or subjects give them away. */
-var MARKETING_SENDER = /(?:^|[^a-z])(rewards?|offers?|marketing|promo(?:tions)?|communications?|news(?:letter)?|deals|benefits)(?:[^a-z]|$)/i;
-var MARKETING_SUBJECT = /\b(offer|rewards?|bonus|earn|exclusive|pre-?approved|congratulations|with your name on it|you(?:'|\u2019)re invited|limited time|upgrade|apply now|points)\b/i;
+var MARKETING_SENDER = /(?:^|[^a-z])(rewards?|offers?|marketing|promo(?:tions)?|communications?|news(?:letter)?|deals|benefits|media)(?:[^a-z]|$)/i;
+var MARKETING_SUBJECT = /\b(offer|rewards?|bonus|earn|exclusive|pre-?approved|congratulations|with your name on it|you(?:'|\u2019)re invited|limited time|upgrade|apply now|points|rates? as low as|apr|loan rates?)\b/i;
+/* A payment from one of your accounts to another account at the same bank (a card or loan
+   there) is money moving between your own accounts, not spending. */
+var OWN_ACCOUNT_PAYMENT = /\b(?:wells fargo|chase|citi|capital one|secu|state credit union)\s*(?:\.{2,}|\*{2,}|x{2,})\s?\d{4}\b/i;
 var DEPOSIT_PATTERNS = [/\bdirect deposit\b/i, /\bdeposit (?:was |has been )?(?:posted|made|received)\b/i, /\bdeposit alert\b/i, /\bpayroll\b/i,
   /\bgot paid\b/i, /\bdeposit amount\b/i, /\bdeposit is available\b/i, /\bearly pay day\b/i];
 /* A clear deposit alert (Wells Fargo "You just got paid early!" also shows "Available balance") is not
@@ -176,6 +179,9 @@ function parseAlert(msg, sender, opts) {
     if (SKIP_PATTERNS[i].test(subject) || SKIP_PATTERNS[i].test(text.slice(0, 600))) {
       return { action: "skip", reason: "not a purchase or deposit (" + SKIP_PATTERNS[i].source.replace(/\\b/g, "") + ")" };
     }
+  }
+  if (/\bpayment\b/i.test(subject) && OWN_ACCOUNT_PAYMENT.test(text)) {
+    return { action: "skip", reason: "payment to your own account at the bank, not spending" };
   }
   var cents = findAmountCents(all);
   if (!cents) return { action: "skip", reason: "no dollar amount, so not a transaction alert" };
@@ -746,6 +752,8 @@ function checkBankAlerts() {
       sheet.appendRow(row.concat([result, r.reason, e.kind || "", e.amount || "", e.category || "", e.note || "", id]));
     }
     if (live) push_(pushed);
+    // The auto-updater (updater.gs) checks this to know a new version works.
+    props_().setProperty("LAST_RUN_OK", String(Date.now()));
   } finally {
     lock.releaseLock();
   }
