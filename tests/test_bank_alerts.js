@@ -105,4 +105,20 @@ assert.equal(r.action, "log"); assert.equal(r.entry.kind, "Income"); assert.equa
 // Still no amount at all: still skipped.
 assert.equal(run("SECU", "Debit Card Transaction Alert", "Your card was used.").action, "skip");
 
+// Real misreads from the Dec 18-19 log.
+// SC State CU auto-loan ad from media@scscu.com was logged as $15.62 spending.
+r = B.parseAlert({ id: "m2", from: "State Credit Union <media@scscu.com>", subject: "Auto Loan Rates as low as 3.95% APR",
+  text: "Rates from 3.95% APR to 16.75% APR and are subject to change. Payments as low as $15.62 per $1,000 borrowed." }, by("SC State CU"), opts);
+assert.equal(r.action, "skip");
+// Wells Fargo "You made a payment" from checking to a Wells Fargo card/loan was logged as $74.88 spending.
+r = run("Wells Fargo", "You made a payment", "Amount: $74.88\nFrom account: Everyday Checking ...0676\nTo account: Wells Fargo ...2498\nDate: 12/19/2026");
+assert.equal(r.action, "skip");
+// A bill payment to an outside company is still spending.
+r = run("Wells Fargo", "You made a payment", "Amount: $72.78\nFrom account: Everyday Checking ...0676\nPayee: DUKE ENERGY\nDate: 12/19/2026");
+assert.equal(r.action, "log"); assert.equal(r.entry.amount, 72.78);
+// Real purchase alerts still log.
+r = run("Wells Fargo", "Your card was used for an online, phone, or mail purchase",
+  "Card ending in 6307\nMerchant detail AMAZON MKTPLACE PMTS , Amzn.com/bill , WA\nAmount $20.21");
+assert.equal(r.action, "log"); assert.equal(r.entry.amount, 20.21);
+
 console.log("bank alert tests: OK");

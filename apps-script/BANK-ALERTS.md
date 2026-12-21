@@ -95,9 +95,20 @@ Run `removeTriggers` in the editor, or delete the project. To also take away Gma
 
 ## Updating the script later
 
-When this file changes, open each person's **Money bank alerts** project at script.google.com, select everything in `Code.gs`, and paste the new `apps-script/bank-alerts.gs` over it. Then tap **Save**. Script Properties (`MODE`, `DEFAULT_WHO`, the app address and key) and the log sheet are kept.
+**Automatic (set up Dec 21, 2026 on Mitch's script).** `apps-script/updater.gs` lives in the project as a second file, `Updater.gs`. Every hour it reads `bank-alerts.gs` and `updater.gs` from the **main** branch here. When they change it checks the new code (it must load, keep `checkBankAlerts`, `doPost` and `autoUpdate`, and still read a sample alert), saves a version of the working code, installs the new code and moves the *Money notifications* web link to it. If `checkBankAlerts` hasn't finished once within 20 minutes, it goes back to the saved version and won't install that code again. Each step is written to the **Updates** tab of the Bank alerts log. Nothing is installed until a pull request is merged into main.
+
+Setup, once per script:
+1. Turn on **Google Apps Script API** at script.google.com/home/usersettings.
+2. In the project, show `appsscript.json` (Project Settings → Show "appsscript.json") and add `https://www.googleapis.com/auth/script.projects` and `https://www.googleapis.com/auth/script.deployments` to `oauthScopes` (see `apps-script/appsscript.json`).
+3. Add a script file named `Updater` and paste `apps-script/updater.gs` into it. Save.
+4. Run `installAutoUpdate` and approve the permission screen.
+
+To pause it, add the Script Property `AUTO_UPDATE` = `off`.
+
+**By hand.** Open the **Money bank alerts** project at script.google.com, select everything in `Code.gs`, and paste the *contents* of `apps-script/bank-alerts.gs` over it (not its file name). Then tap **Save**, and if the script has a web link, click **Deploy → Manage deployments**, the pencil, **Version: New version**, **Deploy**. Script Properties (`MODE`, `DEFAULT_WHO`, the app address and key) and the log sheet are kept.
 
 The newest copy is at https://raw.githubusercontent.com/mrmitchell68/household-money/main/apps-script/bank-alerts.gs
 
 **Dec 17, 2026:** Wells Fargo "Your account update is here" balance emails are skipped. Clear deposit alerts such as Wells Fargo "You just got paid early!" are logged as income for the **Deposit amount**, even though they also show the available balance.
 
+**Dec 21, 2026:** Ads from `media@scscu.com` and loan-rate offers are skipped (an auto-loan ad had been logged as $15.62). A "You made a payment" alert that goes to another account at the same bank (e.g. *To account: Wells Fargo ...2498*) is skipped as money moving between your own accounts; a bill payment to an outside company is still logged.
