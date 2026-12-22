@@ -81,7 +81,7 @@ python3 tests/test_app.py
 python3 tests/test_scan.py          # receipt date + category + scan flow
 python3 tests/test_sync_safety.py   # no secrets in code, queue and pull safety
 node tests/test_bank_alerts.js      # bank alert email reader
-node tests/test_updater.js          # bank alert script auto-updater
+node tests/test_loader.js           # bank alert script loader (runs the GitHub copy)
 python3 tests/test_bank_import.py   # bank screenshot import (made-up data)
 python3 tests/test_bank_email_review.py   # New from bank emails banner and review (made-up data)
 node tests/test_trips.js && node tests/test_report.js && node tests/test_month_rollover.js

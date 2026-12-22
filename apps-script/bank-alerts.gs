@@ -752,7 +752,7 @@ function checkBankAlerts() {
       sheet.appendRow(row.concat([result, r.reason, e.kind || "", e.amount || "", e.category || "", e.note || "", id]));
     }
     if (live) push_(pushed);
-    // The auto-updater (updater.gs) checks this to know a new version works.
+    // Marks a good run (kept for checks on the update history).
     props_().setProperty("LAST_RUN_OK", String(Date.now()));
   } finally {
     lock.releaseLock();
