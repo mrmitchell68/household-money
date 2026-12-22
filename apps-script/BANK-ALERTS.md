@@ -68,13 +68,13 @@ The Money app can notify both phones when bank emails add transactions, even whe
 
 **A. Mitch's script (the hub). Use a computer.**
 
-1. Paste the newest `bank-alerts.gs` into `Code.gs` and click **Save** (see *Updating the script later*).
+1. Paste `loader.gs` into `Code.gs` and click **Save** (see *Updating the script later*).
 2. In the function menu at the top, pick **setupPush** and click **Run**. The log should say *the self-test passed*. If it says it failed, stop and send me a screenshot.
 3. Click **Deploy → New deployment**. Click the gear next to *Select type* and choose **Web app**.
 4. Description: `Money notifications`. **Execute as: Me**. **Who has access: Anyone**. Click **Deploy**. Phones can't reach it with any other access setting.
 5. Copy the **Web app URL** (it ends in `/exec`). This is the **bank alerts link**. It is not the sync address.
 
-**B. Tonya's script.** Paste the newest code, Save, then add a Script Property `PUSH_HUB_URL` with the bank alerts link. Her transactions then notify both phones too. She doesn't run setupPush or deploy anything.
+**B. Tonya's script.** Paste `loader.gs` into `Code.gs`, Save, then add a Script Property `PUSH_HUB_URL` with the bank alerts link. Her transactions then notify both phones too. She doesn't run setupPush or deploy anything.
 
 **C. Each phone.**
 
@@ -83,7 +83,7 @@ The Money app can notify both phones when bank emails add transactions, even whe
 3. **Settings → Notifications**: paste the bank alerts link and tap **Turn on notifications**. Tap **Allow** when asked.
 4. Tap **Send a test notification**. It should show within a few seconds.
 
-**Later updates to Mitch's script:** after pasting new code, also click **Deploy → Manage deployments**, the pencil, **Version: New version**, **Deploy**. The link stays the same. Without this, the web app keeps running the old code.
+**Later updates to Mitch's script** happen by themselves (see *Updating the script later*); the web link doesn't need redeploying.
 
 **Reviewing counts on both phones.** When either phone taps **Looks right** or **Mark all as reviewed**, Mitch's script keeps that list and the other phone clears it the next time Money opens (and any old notification for it goes away). This needs notifications turned on on both phones. A phone that is offline sends its reviews when it's back online.
 
@@ -95,17 +95,9 @@ Run `removeTriggers` in the editor, or delete the project. To also take away Gma
 
 ## Updating the script later
 
-**Automatic (set up Dec 21, 2026 on Mitch's script).** `apps-script/updater.gs` lives in the project as a second file, `Updater.gs`. Every hour it reads `bank-alerts.gs` and `updater.gs` from the **main** branch here. When they change it checks the new code (it must load, keep `checkBankAlerts`, `doPost` and `autoUpdate`, and still read a sample alert), saves a version of the working code, installs the new code and moves the *Money notifications* web link to it. If `checkBankAlerts` hasn't finished once within 20 minutes, it goes back to the saved version and won't install that code again. Each step is written to the **Updates** tab of the Bank alerts log. Nothing is installed until a pull request is merged into main.
+**Automatic (set up Dec 21, 2026 on both scripts).** The project's `Code.gs` holds only `apps-script/loader.gs`. Each time it runs (at most every 10 minutes) it reads `bank-alerts.gs` from the **main** branch here and runs that. A new copy is used only if it loads, keeps `checkBankAlerts` and `doPost`, and still reads a sample Wells Fargo alert. The copy in use and the one before it are kept in Script Properties, so the script keeps working if GitHub is down. If a new copy fails its first run, the script goes back to the copy before it and won't use that new copy again. The *Money notifications* web link runs the same copy, so it never needs redeploying. Each change is written to the **Updates** tab of the Bank alerts log. Nothing changes until a pull request is merged into main. To fetch right away, run `updateNow`. To pause, add the Script Property `LOADER_UPDATES` = `off`.
 
-Setup, once per script:
-1. Turn on **Google Apps Script API** at script.google.com/home/usersettings.
-2. In the project, show `appsscript.json` (Project Settings → Show "appsscript.json") and add `https://www.googleapis.com/auth/script.projects` and `https://www.googleapis.com/auth/script.deployments` to `oauthScopes` (see `apps-script/appsscript.json`).
-3. Add a script file named `Updater` and paste `apps-script/updater.gs` into it. Save.
-4. Run `installAutoUpdate` and approve the permission screen.
-
-To pause it, add the Script Property `AUTO_UPDATE` = `off`.
-
-**By hand.** Open the **Money bank alerts** project at script.google.com, select everything in `Code.gs`, and paste the *contents* of `apps-script/bank-alerts.gs` over it (not its file name). Then tap **Save**, and if the script has a web link, click **Deploy → Manage deployments**, the pencil, **Version: New version**, **Deploy**. Script Properties (`MODE`, `DEFAULT_WHO`, the app address and key) and the log sheet are kept.
+**Setting up a new script.** Open the **Money bank alerts** project at script.google.com, select everything in `Code.gs`, and paste the *contents* of `apps-script/loader.gs` over it (not its file name). Then tap **Save**, and if the script has a web link, click **Deploy → Manage deployments**, the pencil, **Version: New version**, **Deploy**. Script Properties (`MODE`, `DEFAULT_WHO`, the app address and key) and the log sheet are kept.
 
 The newest copy is at https://raw.githubusercontent.com/mrmitchell68/household-money/main/apps-script/bank-alerts.gs
 
