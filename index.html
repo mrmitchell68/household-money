@@ -856,7 +856,7 @@
   // The sync address and key are private. They are typed into Settings on each phone
   // and kept only on that phone. They are never written into this file, because the
   // repo and the GitHub Pages site can be read by anyone.
-  var APP_VERSION = "hm-v1.18.0";
+  var APP_VERSION = "hm-v1.18.1";
   var KEY_SYNC_URL = "hm.sync.url";
   var KEY_SYNC_TOKEN = "hm.sync.token";
   var SYNC_URL_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
@@ -4768,7 +4768,9 @@
     navigator.serviceWorker.addEventListener("message", function (event) {
       var data = event.data || {};
       if (data.type === "openHash" && typeof data.hash === "string" && data.hash.indexOf("#/") === 0) {
-        location.hash = data.hash;
+        // Same hash (e.g. already "#/") fires no hashchange, so show that screen anyway.
+        if (location.hash === data.hash) window.dispatchEvent(new HashChangeEvent("hashchange"));
+        else location.hash = data.hash;
       }
     });
     navigator.serviceWorker.register("./sw.js").then(function (reg) {
