@@ -162,7 +162,27 @@ function guessCategory(merchant) {
   return REVIEW_CATEGORY;
 }
 
-/* Returns { action: "log"|"skip"|"check", reason, entry } with entry in the app's sync shape. */
+/* Checks that cleared, from a bank's daily summary email (Wells Fargo "Here's the rundown":
+ * a "Checks posted" section with lines like "Check # 101 $25.00"). Checks never get an
+ * email of their own, so this is the only place they show up. */
+function findPostedChecks(text) {
+  var m = /\bchecks posted\b([\s\S]*?)(?=\bas of \d|\bdeposits\b|\bwithdrawals\b|\bnote about balances\b|$)/i.exec(String(text || ""));
+  if (!m) return [];
+  var out = [], seen = {}, re = /\bcheck\s*(?:#|no\.?|number)\s*(\d{1,8})\s*,?\s*\$\s?([\d,]+\.\d{2})/gi, c;
+  while ((c = re.exec(m[1]))) {
+    var cents = Math.round(Number(c[2].replace(/,/g, "")) * 100);
+    if (cents > 0 && cents < 10000000 && !seen[c[1]]) { seen[c[1]] = true; out.push({ number: c[1], cents: cents }); }
+  }
+  return out;
+}
+
+function summaryAccount(text) {
+  var m = /\bfor account\s*(?:\.{2,}|\*{2,}|x{2,}|ending in\s*)(\d{4})\b/i.exec(String(text || ""));
+  return m ? m[1] : "";
+}
+
+/* Returns { action: "log"|"skip"|"check", reason, entry, entries } with entries in the app's sync shape.
+ * Most emails give one entry; a daily summary can give one per check. */
 function parseAlert(msg, sender, opts) {
   opts = opts || {};
   var subject = squash(msg.subject);
@@ -171,6 +191,18 @@ function parseAlert(msg, sender, opts) {
   var fromAddr = String(msg.from || "").toLowerCase().replace(/^.*</, "").replace(/>.*$/, "");
   if (MARKETING_SENDER.test(fromAddr) || MARKETING_SUBJECT.test(subject)) {
     return { action: "skip", reason: "ad or newsletter, not a transaction alert" };
+  }
+  var checks = sender.card ? [] : findPostedChecks(text);
+  if (checks.length) {
+    var acct = summaryAccount(text);
+    var at = sender.name + (acct ? " " + acct : "");
+    var entries = checks.map(function (c) {
+      return {
+        id: "bank-check-" + (acct || msg.id) + "-" + c.number, date: opts.date || "", kind: "Spending", who: "",
+        category: REVIEW_CATEGORY, amount: c.cents / 100, note: ("Check #" + c.number + " \u00b7 " + at + " (auto)").slice(0, 200), receipt: ""
+      };
+    });
+    return { action: "log", reason: checks.length === 1 ? "check posted" : checks.length + " checks posted", entry: entries[0], entries: entries };
   }
   var head = subject + "\n" + text.slice(0, 600);
   var clearDeposit = !sender.card && STRONG_DEPOSIT.some(function (p) { return p.test(head); });
@@ -740,16 +772,18 @@ function checkBankAlerts() {
       var r = parseAlert({ id: id, from: from, subject: subject, text: bodyText_(msg.payload) }, sender, {
         date: ymd_(msg.internalDate), defaultWho: opts.defaultWho, whoByAccount: opts.whoByAccount
       });
-      var e = r.entry || {};
-      var result = r.action;
-      if (r.action === "log") {
-        if (!live) result = "preview";
-        else {
-          try { send_(e); result = "sent"; sentEntries.push(e); pushed.push("$" + e.amount.toFixed(2) + " \u00b7 " + e.note.replace(" (auto)", "")); }
-          catch (err) { sheet.appendRow(row.concat(["error", String(err.message || err), e.kind, e.amount, e.category, e.note, id])); return; }
+      var list = r.entries || [r.entry || {}];
+      list.forEach(function (e) {
+        var result = r.action;
+        if (r.action === "log") {
+          if (!live) result = "preview";
+          else {
+            try { send_(e); result = "sent"; sentEntries.push(e); pushed.push("$" + e.amount.toFixed(2) + " \u00b7 " + e.note.replace(" (auto)", "")); }
+            catch (err) { sheet.appendRow(row.concat(["error", String(err.message || err), e.kind, e.amount, e.category, e.note, id])); return; }
+          }
         }
-      }
-      sheet.appendRow(row.concat([result, r.reason, e.kind || "", e.amount || "", e.category || "", e.note || "", id]));
+        sheet.appendRow(row.concat([result, r.reason, e.kind || "", e.amount || "", e.category || "", e.note || "", id]));
+      });
     }
     if (live) push_(pushed);
     // Marks a good run (kept for checks on the update history).
@@ -777,7 +811,7 @@ function removeTriggers() {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { parseAlert: parseAlert, senderFor: senderFor, dkimPasses: dkimPasses, htmlToText: htmlToText,
+  module.exports = { parseAlert: parseAlert, findPostedChecks: findPostedChecks, summaryAccount: summaryAccount, senderFor: senderFor, dkimPasses: dkimPasses, htmlToText: htmlToText,
     findMerchant: findMerchant, findAmountCents: findAmountCents, findLast4: findLast4, guessCategory: guessCategory, SENDERS: SENDERS,
     pushMessage: pushMessage, pushEndpointOk: pushEndpointOk, handlePush: handlePush, es256Sign_: es256Sign_, es256Verify_: es256Verify_,
     makeVapidKeys_: makeVapidKeys_, vapidJwt_: vapidJwt_, notifyPhones_: notifyPhones_ };

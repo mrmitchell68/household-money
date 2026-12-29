@@ -121,4 +121,32 @@ r = run("Wells Fargo", "Your card was used for an online, phone, or mail purchas
   "Card ending in 6307\nMerchant detail AMAZON MKTPLACE PMTS , Amzn.com/bill , WA\nAmount $20.21");
 assert.equal(r.action, "log"); assert.equal(r.entry.amount, 20.21);
 
+// Checks: Wells Fargo lists cleared checks only inside the daily "Here's the rundown" email.
+// (Made-up account, check numbers and amounts.)
+const rundownHtml = `<h1>Here's the rundown</h1><p>for account ...1111</p><a>Go to accounts</a>
+<h3><strong>Balance summary</strong></h3><p>Ending balance: <strong>$500.00</strong></p>
+<p>Available balance<sup>1</sup>: <strong>$450.00</strong></p>
+<h3><strong>Withdrawals</strong></h3>PURCHASE AUTHORIZED ON 01/02 SAMPLE STORE ANYTOWN NC S000000000000000 CARD 0000 $12.34
+SAMPLE POWER BILL PAY 000000 JANE DOE $60.00<hr>
+<h3><strong>Checks posted</strong></h3>Check # 101 $25.00<hr><p>As of 01/03/2027 at 12:52 a.m., Central Time</p>
+<p>1. Available balance ... This balance may not reflect all of your transactions, such as checks you have written or debit card transactions.</p>`;
+const rundown = B.htmlToText(rundownHtml);
+r = B.parseAlert({ id: "g1", from: "Wells Fargo <alerts@notify.wellsfargo.com>", subject: "Your account update is here", text: rundown }, by("Wells Fargo"), opts);
+assert.equal(r.action, "log");
+assert.equal(r.entries.length, 1, "only the check, not the card purchases already logged from their own alerts");
+assert.deepEqual(r.entries[0], { id: "bank-check-1111-101", date: "2026-12-13", kind: "Spending", who: "", category: "Needs review",
+  amount: 25, note: "Check #101 \u00b7 Wells Fargo 1111 (auto)", receipt: "" });
+// Several checks, and the comma style of Gmail's plain-text version.
+r = B.parseAlert({ id: "g2", subject: "Your account update is here",
+  text: "Here's the rundown for account ...2222 Balance summary Ending balance: $1,000.00 Checks posted Check # 102, $30.00 Check # 104, $1,200.00 As of 01/04/2027" }, by("Wells Fargo"), opts);
+assert.deepEqual(r.entries.map((e) => [e.id, e.amount]), [["bank-check-2222-102", 30], ["bank-check-2222-104", 1200]]);
+// A summary with no checks is still skipped, and the "checks you have written" footnote is not a check.
+r = B.parseAlert({ id: "g3", subject: "Your account update is here",
+  text: "Here's the rundown for account ...2222 Balance summary Ending balance: $1,000.00 As of 01/04/2027. This balance may not reflect all of your transactions, such as checks you have written." }, by("Wells Fargo"), opts);
+assert.equal(r.action, "skip");
+r = B.parseAlert({ id: "g4", subject: "You just got paid early!",
+  text: "Deposit amount: $100.00 for account ...1111. Such as checks you have written or debit card transactions." }, by("Wells Fargo"), opts);
+assert.notEqual(r.reason, "check posted");
+assert.deepEqual(B.findPostedChecks("Checks posted Check # 0 $0.00"), []);
+
 console.log("bank alert tests: OK");

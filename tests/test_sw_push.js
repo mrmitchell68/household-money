@@ -52,3 +52,28 @@ async function runPush({ config, hubAnswer, hubFails }) {
   assert.equal(r.posted.length, 0, "only a script.google.com link is called");
   console.log("service worker push tests passed");
 })().catch((e) => { console.error(e); process.exit(1); });
+
+// Tapping a bank-email notification opens the home screen, in an open app or a new window.
+(async () => {
+  for (const open of [true, false]) {
+    const handlers = {}, posted = [], opened = [];
+    const client = { url: "https://x/index.html#/settings", postMessage: (m) => posted.push(m), focus: async () => "focused" };
+    const ctx = {
+      self: {
+        addEventListener: (t, fn) => { handlers[t] = fn; },
+        registration: { scope: "https://x/" },
+        clients: { matchAll: async () => (open ? [client] : []), openWindow: async (u) => opened.push(u) },
+        location: { origin: "https://x" }
+      },
+      caches: {}, fetch: async () => ({}), AbortController, setTimeout, clearTimeout, atob, URL, Request: function () {}, Response: function () {}
+    };
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(__dirname + "/../sw.js", "utf8"), ctx);
+    let p;
+    handlers.notificationclick({ notification: { close() {}, data: { hash: "#/from-email" } }, waitUntil: (x) => { p = x; } });
+    await p;
+    if (open) assert.equal(JSON.stringify(posted), JSON.stringify([{ type: "openHash", hash: "#/" }]));
+    else assert.equal(JSON.stringify(opened), JSON.stringify(["https://x/index.html#/"]));
+  }
+  console.log("notification tap opens home: OK");
+})();
